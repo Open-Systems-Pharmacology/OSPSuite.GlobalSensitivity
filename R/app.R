@@ -403,6 +403,14 @@ guiServer <- function(input, output, session) {
   }
 
   simulations <- new.env()
+  # Simulation files are copied here because Shiny may delete an uploaded file when another one is selected
+  simulationFolder <- tempfile("simulations")
+  dir.create(simulationFolder)
+  copyUpload <- function(uploadPath) {
+    copyPath <- tempfile("simulation", tmpdir = simulationFolder, fileext = ".pkml")
+    error(!file.copy(uploadPath, copyPath), "The uploaded file could not be copied.")
+    return(copyPath)
+  }
   simulationVersion <- reactiveVal(0)
 
   # Each selected path is mapped to a key that is safe to use in input ids.
@@ -482,16 +490,21 @@ guiServer <- function(input, output, session) {
 
     loaded <- tryCatch(
       withProgress(message = "Loading simulation", value = 0.2, {
-        main <- ospsuite::loadSimulation(filePath = input$selectPKML$datapath)
+        simFile <- copyUpload(input$selectPKML$datapath)
+        main <- ospsuite::loadSimulation(filePath = simFile)
+        ddiFile <- NULL
         ddi <- NULL
         if (!is.null(input$DDIselectPKML$datapath)) {
           incProgress(0.4, message = "Loading DDI simulation")
-          ddi <- ospsuite::loadSimulation(filePath = input$DDIselectPKML$datapath)
+          ddiFile <- copyUpload(input$DDIselectPKML$datapath)
+          ddi <- ospsuite::loadSimulation(filePath = ddiFile)
         }
         incProgress(0.3, message = "Building simulation trees")
         list(
           sim = main,
           ddi = ddi,
+          simFile = simFile,
+          ddiFile = ddiFile,
           parameterTree = guiSelectionTree(ospsuite::getSimulationTree(simulationOrFilePath = main, quantityType = "Parameter")),
           outputTree = guiSelectionTree(ospsuite::getSimulationTree(simulationOrFilePath = main, quantityType = c("Molecule", "Observer")))
         )
@@ -510,8 +523,8 @@ guiServer <- function(input, output, session) {
     simulations$parameterTree <- loaded$parameterTree
     simulations$outputTree <- loaded$outputTree
     simulations$files <- list(
-      sim = input$selectPKML$datapath,
-      ddi = input$DDIselectPKML$datapath,
+      sim = loaded$simFile,
+      ddi = loaded$ddiFile,
       simName = input$selectPKML$name,
       ddiName = input$DDIselectPKML$name
     )
@@ -925,7 +938,7 @@ guiServer <- function(input, output, session) {
       progress$set(message = progressMessage, value = 0, detail = "Preparing...")
       return(progress)
     })
-    currentRun <<- c(background, list(method = method, label = label, extra = extra, progressBars = progressBars, progress = list()))
+    currentRun <<- c(background, list(method = method, label = label, extra = extra, progressBars = progressBars, progress = NULL))
     shinyjs::disable(runButtonIds[[method]])
     shinyjs::show(paste0(method, "Stop"))
     runningMethod(method)
@@ -962,10 +975,11 @@ guiServer <- function(input, output, session) {
   })
 
   updateProgressBars <- function() {
-    progress <- readProgress(currentRun$progressFile)
-    for (argument in names(progress)) {
-      if (!identical(progress[[argument]], currentRun$progress[[argument]])) {
-        currentRun$progressBars[[argument]]$set(value = progress[[argument]]$value, detail = progress[[argument]]$detail)
+    progress <- readProgress(currentRun$progressFile, previous = currentRun$progress)
+    for (argument in names(progress$latest)) {
+      update <- progress$latest[[argument]]
+      if (!identical(update, currentRun$progress$latest[[argument]])) {
+        currentRun$progressBars[[argument]]$set(value = update$value, detail = update$detail)
       }
     }
     currentRun$progress <<- progress
@@ -1005,16 +1019,21 @@ guiServer <- function(input, output, session) {
 
   # Do not leave an analysis running after the browser window is closed, or after the app is
   # interrupted from the R console, in which case the sessions are not ended
-  abandonRun <- function() {
+  cleanUp <- function() {
     if (!is.null(currentRun)) {
       currentRun$process$kill()
       unlink(currentRun$progressFile)
       currentRun <<- NULL
     }
+    unlink(simulationFolder, recursive = TRUE)
   }
-  session$onSessionEnded(abandonRun)
-  # Without a session, the callback is registered for the end of the app
-  onStop(abandonRun, session = NULL)
+  # Without a session, the callback is registered for the end of the app. It is removed when the session ends,
+  # because it would otherwise keep the simulations and results of the session in memory until the app ends.
+  removeAppCallback <- onStop(cleanUp, session = NULL)
+  session$onSessionEnded(function() {
+    cleanUp()
+    removeAppCallback()
+  })
 
   observeEvent(input$startLocalSA, {
     analysisInputs <- collectAnalysisInputs(requireParameters = !isTRUE(input$runSensitivityAnalysisForAllParameters))

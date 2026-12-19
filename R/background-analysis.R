@@ -86,21 +86,35 @@ progressWriter <- function(progressFile, name) {
 
 #' @title readProgress
 #' @description Reads the latest update of each progress function from a file written by functions created by `progressWriter`.
+#' Only the lines added since the previous call are read, so that the time this takes does not grow during a run.
 #' @param progressFile Path of the file, which does not exist before the first update.
-#' @return A named list with the `value` and `detail` of the latest update of each progress function.
+#' @param previous The list returned by the previous call for this file, or `NULL`.
+#' @return A list with the `latest` update of each progress function, a named list of lists with a `value` and a `detail`,
+#' and the `offset` in bytes up to which the file has been read.
 #' @noRd
-readProgress <- function(progressFile) {
-  progress <- list()
-  if (!file.exists(progressFile)) {
+readProgress <- function(progressFile, previous = NULL) {
+  progress <- previous %||% list(latest = list(), offset = 0)
+  newBytes <- file.size(progressFile) - progress$offset
+  if (is.na(newBytes) || newBytes <= 0) {
     return(progress)
   }
-  for (update in strsplit(readLines(progressFile, warn = FALSE), "\t", fixed = TRUE)) {
-    value <- suppressWarnings(as.numeric(update[2]))
-    # The last line may not have been completely written yet
-    if (!is.na(value)) {
-      progress[[update[1]]] <- list(value = value, detail = if (length(update) > 2) update[3])
-    }
+
+  connection <- file(progressFile, open = "rb")
+  on.exit(close(connection))
+  seek(connection, where = progress$offset)
+  bytes <- readBin(connection, what = "raw", n = newBytes)
+
+  # The last line may not have been completely written yet, in which case it is left for the next call
+  lineEnds <- which(bytes == charToRaw("\n"))
+  if (length(lineEnds) == 0) {
+    return(progress)
   }
+  completeBytes <- max(lineEnds)
+  lines <- strsplit(rawToChar(bytes[seq_len(completeBytes)]), "\r?\n")[[1]]
+  for (update in strsplit(lines, "\t", fixed = TRUE)) {
+    progress$latest[[update[1]]] <- list(value = as.numeric(update[2]), detail = if (length(update) > 2) update[3])
+  }
+  progress$offset <- progress$offset + completeBytes
   return(progress)
 }
 

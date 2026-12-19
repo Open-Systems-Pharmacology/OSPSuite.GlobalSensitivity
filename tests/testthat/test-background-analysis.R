@@ -1,7 +1,7 @@
 test_that("readProgress returns the latest update of each progress function", {
   progressFile <- tempfile()
   on.exit(unlink(progressFile))
-  expect_equal(readProgress(progressFile), list())
+  expect_equal(readProgress(progressFile), list(latest = list(), offset = 0))
 
   sensitivity <- progressWriter(progressFile, "sensitivity")
   uncertainty <- progressWriter(progressFile, "uncertainty")
@@ -9,15 +9,33 @@ test_that("readProgress returns the latest update of each progress function", {
   uncertainty(value = 0.25, detail = "\nWorking on subset 1 of 4")
   uncertainty(value = 0.5, detail = "\nWorking on subset 2 of 4")
 
-  expected <- list(
+  progress <- readProgress(progressFile)
+  expect_equal(progress$latest, list(
     sensitivity = list(value = 1, detail = NULL),
     uncertainty = list(value = 0.5, detail = "Working on subset 2 of 4")
-  )
-  expect_equal(readProgress(progressFile), expected)
+  ))
+  expect_equal(progress$offset, file.size(progressFile))
+})
 
-  # A line that is still being written is ignored
-  cat("uncertainty", file = progressFile, append = TRUE)
-  expect_equal(readProgress(progressFile), expected)
+test_that("readProgress reads only complete lines added since the previous call", {
+  progressFile <- tempfile()
+  on.exit(unlink(progressFile))
+  update <- progressWriter(progressFile, "update")
+  update(value = 0.25)
+  first <- readProgress(progressFile)
+  expect_equal(readProgress(progressFile, previous = first), first)
+
+  # Lines that were already read are not read again
+  writeBin(charToRaw(strrep("x", first$offset)), progressFile)
+  update(value = 0.5)
+  second <- readProgress(progressFile, previous = first)
+  expect_equal(second$latest, list(update = list(value = 0.5, detail = NULL)))
+
+  # A line that is still being written is left for the next call
+  cat("update\t0.7", file = progressFile, append = TRUE)
+  expect_equal(readProgress(progressFile, previous = second), second)
+  cat("5\t\n", file = progressFile, append = TRUE)
+  expect_equal(readProgress(progressFile, previous = second)$latest$update$value, 0.75)
 })
 
 startTestAnalysis <- function(numberOfSamples, parameterPath = "Aciclovir|Lipophilicity") {
@@ -59,7 +77,7 @@ test_that("a background analysis reports its progress and returns its results", 
   result <- backgroundResult(run$process)
   expect_null(result$error, info = paste(output, collapse = "\n"))
   expect_s3_class(result$output$Results, "data.frame")
-  expect_equal(readProgress(run$progressFile)$updateProgress$value, 1)
+  expect_equal(readProgress(run$progressFile)$latest$updateProgress$value, 1)
 })
 
 test_that("an error in a background analysis is returned as a message", {
@@ -78,7 +96,7 @@ test_that("a background analysis can be killed while it is running", {
 
   run <- startTestAnalysis(numberOfSamples = 100000)
   on.exit(run$process$kill())
-  expect_true(waitFor(function() length(readProgress(run$progressFile)) > 0))
+  expect_true(waitFor(function() length(readProgress(run$progressFile)$latest) > 0))
   expect_true(run$process$is_alive())
 
   run$process$kill()
