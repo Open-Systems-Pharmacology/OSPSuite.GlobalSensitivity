@@ -24,11 +24,13 @@ Depends:
     tictoc
 Imports:
     bslib (>= 0.6.0),
+    callr,
     htmltools,
     interp,
     utils
 Suggests: 
     knitr,
+    pkgload,
     rmarkdown,
     testthat (>= 3.0.0)
 VignetteBuilder: knitr

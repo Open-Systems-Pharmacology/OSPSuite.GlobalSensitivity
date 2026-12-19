@@ -392,9 +392,10 @@ and select the PK parameters to be analyzed.
 
 In the final **Analyses** step, the user selects the sensitivity algorithm to
 run and specifies its run settings. Once run, a progress bar appears in the
-bottom right of the application. Upon completion, the results are plotted in the
-app, and the user may download the sensitivity results in the form of Excel
-`.xlsx` files, or download visualizations of the sensitivity results. In
+bottom right of the application. A running analysis can be stopped with the
+**Stop analysis** button, in which case no results are returned. Upon completion,
+the results are plotted in the app, and the user may download the sensitivity
+results in the form of Excel `.xlsx` files, or download visualizations of the sensitivity results. In
 addition, clicking the **Get R code** button corresponding to any of the
 sensitivity algorithms generates an R script from which the analyses may be run
 from R. This R script is generated based on the user-specified input parameters

@@ -11,6 +11,8 @@
   longer write files to the working directory or fail when plotting results for
   all constant parameters; loading an invalid PKML file shows an error instead of
   crashing the app.
+* Added a button to the `runGUI()` app to stop a running analysis. Analyses now
+  run in a background R process, so the app also stays usable during a run.
 
 # ospsuite.globalsensitivity 1.0.0
 

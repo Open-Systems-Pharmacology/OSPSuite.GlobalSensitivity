@@ -231,6 +231,7 @@ guiUI <- function() {
           div(
             class = "d-grid gap-2 mt-2",
             styledActionButton(inputId = runId, label = runLabel, icon = icon("play"), class = "btn-primary"),
+            shinyjs::hidden(styledActionButton(inputId = paste0(viewerId, "Stop"), label = "Stop analysis", icon = icon("stop"), class = "btn-danger")),
             styledDownloadButton(codeId, "Get R code", "code", "btn-outline-secondary")
           ),
           exports
@@ -401,7 +402,6 @@ guiServer <- function(input, output, session) {
     showModal(modalDialog(title = tagList(icon("triangle-exclamation", class = "text-danger"), " ", title), ..., easyClose = TRUE, footer = modalButton("Close")))
   }
 
-  # Simulations are kept outside the reactive graph so that reloading them after a failed run does not reset the trees
   simulations <- new.env()
   simulationVersion <- reactiveVal(0)
 
@@ -471,6 +471,10 @@ guiServer <- function(input, output, session) {
 
   # ---- Simulation loading ----
   observeEvent(input$loadPKML, {
+    if (!is.null(runningMethod())) {
+      showError("An analysis is running", "Please stop the running analysis, or wait until it is finished, before loading another simulation.")
+      return()
+    }
     if (is.null(input$selectPKML$datapath)) {
       showError("No simulation selected", "Please select a PKML simulation file.")
       return()
@@ -526,19 +530,6 @@ guiServer <- function(input, output, session) {
     maxStep(2)
     goToStep(2)
   })
-
-  # Reload simulations from file, e.g. after an analysis failed and may have left modified parameter values behind
-  reloadSimulations <- function() {
-    tryCatch(
-      {
-        simulations$sim <- ospsuite::loadSimulation(filePath = simulations$files$sim)
-        if (!is.null(simulations$files$ddi)) {
-          simulations$ddi <- ospsuite::loadSimulation(filePath = simulations$files$ddi)
-        }
-      },
-      error = function(e) NULL
-    )
-  }
 
   output$loadedStatus <- renderUI({
     req(simulationVersion() > 0)
@@ -891,47 +882,139 @@ guiServer <- function(input, output, session) {
     format(Sys.time(), "%Y%m%d_%H%M%S")
   }
 
-  # Runs `run`, which receives a function that creates progress bars, and stores its result in `results[[method]]`
-  executeAnalysis <- function(method, label, run, extra = list()) {
-    progressBars <- list()
-    on.exit(for (progress in progressBars) progress$close(), add = TRUE)
-    newProgress <- function(message) {
-      progress <- shiny::Progress$new()
-      progress$set(message = message, value = 0)
-      progressBars[[length(progressBars) + 1]] <<- progress
-      function(value, detail = NULL) {
-        progress$set(value = value, detail = detail)
+  runButtonIds <- list(su = "startLocalSA", sobol = "startGSA", efast = "startEFAST", morris = "startMorris")
+
+  # Only one analysis runs at a time, because each one uses all available cores.
+  # `runningMethod` is the method of that analysis and `currentRun` its background process, progress bars and settings.
+  runningMethod <- reactiveVal(NULL)
+  currentRun <- NULL
+
+  # Starts `analysis` in a background process. `progressMessages` are the messages of the progress bars to show,
+  # named after the arguments of the analysis function that update them.
+  startAnalysis <- function(method, label, analysis, arguments, progressMessages, extra = list()) {
+    if (!is.null(currentRun)) {
+      # A second click on the same button arrives here if it was made before the button was disabled
+      if (currentRun$method != method) {
+        showError("An analysis is already running", paste0("Please stop the running analysis (", currentRun$label, "), or wait until it is finished."))
       }
+      return()
+    }
+
+    message(paste("Starting", label, "..."))
+    background <- tryCatch(
+      startBackgroundAnalysis(
+        analysis = analysis,
+        arguments = arguments,
+        simulationFile = simulations$files$sim,
+        DDIsimulationFile = simulations$files$ddi,
+        progressArguments = names(progressMessages)
+      ),
+      error = function(e) {
+        showError(paste(label, "could not be started"), tags$pre(conditionMessage(e)))
+        return(NULL)
+      }
+    )
+    if (is.null(background)) {
+      return()
     }
 
     results[[method]] <- NULL
     setDownloadsEnabled(method, FALSE)
-    message(paste("Starting", label, "..."))
-
-    result <- tryCatch(
-      run(newProgress),
-      error = function(e) {
-        showError(
-          paste(label, "failed"),
-          p("Verify whether the PKML model can be successfully run at all points in the specified parameter space."),
-          tags$pre(conditionMessage(e))
-        )
-        reloadSimulations()
-        return(NULL)
-      }
-    )
-    if (is.null(result)) {
-      return()
-    }
-    if (is.null(result$Results)) {
-      showError(paste(label, "returned no results"), "No non-negligible sensitivities were found.")
-      return()
-    }
-
-    results[[method]] <- c(list(output = result, dateTime = timestamp()), extra)
-    setDownloadsEnabled(method, TRUE)
-    showNotification(paste(label, "completed."), type = "message")
+    progressBars <- lapply(progressMessages, function(progressMessage) {
+      progress <- shiny::Progress$new(session)
+      progress$set(message = progressMessage, value = 0, detail = "Preparing...")
+      return(progress)
+    })
+    currentRun <<- c(background, list(method = method, label = label, extra = extra, progressBars = progressBars, progress = list()))
+    shinyjs::disable(runButtonIds[[method]])
+    shinyjs::show(paste0(method, "Stop"))
+    runningMethod(method)
   }
+
+  # Cleans up after the current run and returns it
+  endRun <- function() {
+    run <- currentRun
+    currentRun <<- NULL
+    for (progress in run$progressBars) {
+      progress$close()
+    }
+    unlink(run$progressFile)
+    shinyjs::enable(runButtonIds[[run$method]])
+    shinyjs::hide(paste0(run$method, "Stop"))
+    runningMethod(NULL)
+    return(run)
+  }
+
+  # Follows the running analysis
+  observe({
+    req(runningMethod())
+    invalidateLater(500, session)
+    isolate({
+      # Checked first so that everything the process wrote before it ended is read below
+      finished <- !currentRun$process$is_alive()
+      relayConsoleOutput(currentRun$process)
+      if (finished) {
+        finishAnalysis()
+      } else {
+        updateProgressBars()
+      }
+    })
+  })
+
+  updateProgressBars <- function() {
+    progress <- readProgress(currentRun$progressFile)
+    for (argument in names(progress)) {
+      if (!identical(progress[[argument]], currentRun$progress[[argument]])) {
+        currentRun$progressBars[[argument]]$set(value = progress[[argument]]$value, detail = progress[[argument]]$detail)
+      }
+    }
+    currentRun$progress <<- progress
+  }
+
+  finishAnalysis <- function() {
+    run <- endRun()
+    result <- backgroundResult(run$process)
+    if (!is.null(result$error)) {
+      showError(
+        paste(run$label, "failed"),
+        p("Verify whether the PKML model can be successfully run at all points in the specified parameter space."),
+        tags$pre(result$error)
+      )
+      return()
+    }
+    if (is.null(result$output$Results)) {
+      showError(paste(run$label, "returned no results"), "No non-negligible sensitivities were found.")
+      return()
+    }
+
+    results[[run$method]] <- c(list(output = result$output, dateTime = timestamp()), run$extra)
+    setDownloadsEnabled(run$method, TRUE)
+    showNotification(paste(run$label, "completed."), type = "message")
+  }
+
+  lapply(names(runButtonIds), function(method) {
+    observeEvent(input[[paste0(method, "Stop")]], {
+      # The analysis may have finished just before the click
+      req(identical(runningMethod(), method))
+      currentRun$process$kill()
+      run <- endRun()
+      message(paste("Stopped", run$label))
+      showNotification(paste(run$label, "stopped."), type = "warning")
+    })
+  })
+
+  # Do not leave an analysis running after the browser window is closed, or after the app is
+  # interrupted from the R console, in which case the sessions are not ended
+  abandonRun <- function() {
+    if (!is.null(currentRun)) {
+      currentRun$process$kill()
+      unlink(currentRun$progressFile)
+      currentRun <<- NULL
+    }
+  }
+  session$onSessionEnded(abandonRun)
+  # Without a session, the callback is registered for the end of the app
+  onStop(abandonRun, session = NULL)
 
   observeEvent(input$startLocalSA, {
     analysisInputs <- collectAnalysisInputs(requireParameters = !isTRUE(input$runSensitivityAnalysisForAllParameters))
@@ -962,14 +1045,15 @@ guiServer <- function(input, output, session) {
       }
     }
 
-    executeAnalysis("su", "Local sensitivity analysis", extra = list(uncertainty = runUncertainty), run = function(newProgress) {
-      customParameters <- analysisInputs$parameters
-      if (length(customParameters) == 0) {
-        customParameters <- NULL
-      }
-      runSU(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    customParameters <- analysisInputs$parameters
+    if (length(customParameters) == 0) {
+      customParameters <- NULL
+    }
+    startAnalysis(
+      method = "su",
+      label = "Local sensitivity analysis",
+      analysis = "runSU",
+      arguments = list(
         runUncertaintyAnalysis = runUncertainty,
         evaluateForAllParameters = isTRUE(input$runSensitivityAnalysisForAllParameters),
         customParameters = customParameters,
@@ -981,11 +1065,14 @@ guiServer <- function(input, output, session) {
         saveFolder = NULL,
         saveResults = FALSE,
         numberOfUncertaintyAnalysisSamples = input$numberOfUncertaintySamples,
-        runParallel = TRUE,
-        updateProgressSensitivity = newProgress("Computing local sensitivity"),
-        updateProgressUncertainty = if (runUncertainty) newProgress("Computing uncertainty")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = c(
+        list(updateProgressSensitivity = "Computing local sensitivity"),
+        if (runUncertainty) list(updateProgressUncertainty = "Computing uncertainty")
+      ),
+      extra = list(uncertainty = runUncertainty)
+    )
   })
 
   observeEvent(input$startGSA, {
@@ -993,17 +1080,18 @@ guiServer <- function(input, output, session) {
     if (is.null(analysisInputs) || !checkWholeNumber(input$numberOfSamplesGSA, "Number of samples", 2)) {
       return()
     }
-    executeAnalysis("sobol", "Sobol sensitivity analysis", function(newProgress) {
-      runSobol(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    startAnalysis(
+      method = "sobol",
+      label = "Sobol sensitivity analysis",
+      analysis = "runSobol",
+      arguments = list(
         parameters = analysisInputs$parameters,
         outputs = analysisInputs$outputs,
         numberOfSamples = input$numberOfSamplesGSA,
-        runParallel = TRUE,
-        updateProgress = newProgress("Computing Sobol sensitivity")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = list(updateProgress = "Computing Sobol sensitivity")
+    )
   })
 
   observeEvent(input$startEFAST, {
@@ -1011,17 +1099,18 @@ guiServer <- function(input, output, session) {
     if (is.null(analysisInputs) || !checkWholeNumber(input$numberOfReSamplesEFAST, "Number of re-sampling runs", 1)) {
       return()
     }
-    executeAnalysis("efast", "EFAST sensitivity analysis", function(newProgress) {
-      runEFAST(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    startAnalysis(
+      method = "efast",
+      label = "EFAST sensitivity analysis",
+      analysis = "runEFAST",
+      arguments = list(
         parameters = analysisInputs$parameters,
         outputs = analysisInputs$outputs,
         numberOfResamples = input$numberOfReSamplesEFAST,
-        runParallel = TRUE,
-        updateProgress = newProgress("Computing EFAST sensitivity")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = list(updateProgress = "Computing EFAST sensitivity")
+    )
   })
 
   observeEvent(input$startMorris, {
@@ -1032,17 +1121,18 @@ guiServer <- function(input, output, session) {
     if (input$numberOfSamplesMorris < 2) {
       showNotification(HTML("Evaluation of the Morris interaction effect <em>&sigma;</em> requires 2 or more samples."), type = "warning", duration = 8)
     }
-    executeAnalysis("morris", "Morris sensitivity analysis", function(newProgress) {
-      runMorris(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    startAnalysis(
+      method = "morris",
+      label = "Morris sensitivity analysis",
+      analysis = "runMorris",
+      arguments = list(
         parameters = analysisInputs$parameters,
         outputs = analysisInputs$outputs,
         numberOfSamples = input$numberOfSamplesMorris,
-        runParallel = TRUE,
-        updateProgress = newProgress("Computing Morris sensitivity")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = list(updateProgress = "Computing Morris sensitivity")
+    )
   })
 
   # ---- Plots ----
@@ -1138,6 +1228,14 @@ guiServer <- function(input, output, session) {
 
     output[[paste0(method, "ResultsUI")]] <- renderUI({
       sets <- plotSets[[method]]()
+      if (length(sets) == 0 && identical(runningMethod(), method)) {
+        return(div(
+          class = "empty-state",
+          div(class = "empty-icon", icon("spinner", class = "fa-spin")),
+          h5("Analysis running"),
+          p("The results will appear here when the analysis is finished.")
+        ))
+      }
       if (length(sets) == 0) {
         return(div(
           class = "empty-state",
