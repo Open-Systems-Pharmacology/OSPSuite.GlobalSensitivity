@@ -13,6 +13,9 @@
   crashing the app.
 * Added a button to the `runGUI()` app to stop a running analysis. Analyses now
   run in a background R process, so the app also stays usable during a run.
+* The configuration of the `runGUI()` app (selected parameters and outputs with
+  their settings, and the settings of the analyses) can be saved to a JSON file
+  and loaded again in a later session.
 
 # ospsuite.globalsensitivity 1.0.0
 

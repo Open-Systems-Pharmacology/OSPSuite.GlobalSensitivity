@@ -402,6 +402,14 @@ from R. This R script is generated based on the user-specified input parameters
 and their distributions as well as the user-selected outputs and their PK
 parameters.
 
+The **Save configuration** button at the top of the application saves the selected
+parameters and outputs, together with all their settings and those of the
+analyses, to a JSON file. To continue in a later session, select this file as the
+**Configuration file** in the **Simulation** step, in addition to the PKML
+simulation file(s). The simulations themselves are not saved in the
+configuration. Parameters and outputs of the configuration that do not exist in
+the selected simulation are left out and reported.
+
 ```{r gui-figures, echo = FALSE, eval = TRUE, out.width = "48%", fig.show = "hold", fig.cap = "The four steps of the accompanying R Shiny app graphical user interface to the OSP Global Sensitivity package."}
 knitr::include_graphics(c(
   "figures/gui-start.png",
