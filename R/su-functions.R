@@ -202,49 +202,13 @@ runSU <- function(simulation,
   error(any(quantiles < 0), "Elements of the vector 'quantiles' must be greater than 0.")
   error(!(is.numeric(minimumValidDrawFraction) && length(minimumValidDrawFraction) == 1 && minimumValidDrawFraction > 0 && minimumValidDrawFraction <= 1), "Argument 'minimumValidDrawFraction' must be a single number in (0, 1].")
 
-  # Set nominal parameter values in simulation based on any customParameters
   parameterPaths <- NULL
   customParameterPaths <- NULL
-  originalParameterValues <- NULL
   if (!is.null(customParameters)) {
     names(customParameters) <- sapply(customParameters, function(x) {
       x$path
     })
     customParameterPaths <- names(customParameters)
-
-    originalParameterValues <- sapply(customParameterPaths, function(pth) {
-      return(ospsuite::getParameter(path = pth, container = simulation)$value)
-    })
-
-    ospsuite::setParameterValuesByPath(
-      simulation = simulation,
-      parameterPaths = customParameterPaths,
-      values = sapply(customParameterPaths, function(pth) {
-        medianValue <- customParameters[[pth]]$distribution$quantilesToSample(quantiles = 0.5)
-        medianValueInBaseUnits <- ospsuite::toBaseUnit(
-          quantityOrDimension = customParameters[[pth]]$dimension,
-          values = medianValue,
-          unit = customParameters[[pth]]$unit
-        )
-        return(medianValueInBaseUnits)
-      })
-    )
-
-    if (!is.null(DDIsimulation)) {
-      ospsuite::setParameterValuesByPath(
-        simulation = DDIsimulation,
-        parameterPaths = customParameterPaths,
-        values = sapply(customParameterPaths, function(pth) {
-          medianValue <- customParameters[[pth]]$distribution$quantilesToSample(quantiles = 0.5)
-          medianValueInBaseUnits <- ospsuite::toBaseUnit(
-            quantityOrDimension = customParameters[[pth]]$dimension,
-            values = medianValue,
-            unit = customParameters[[pth]]$unit
-          )
-          return(medianValueInBaseUnits)
-        })
-      )
-    }
   }
 
   additionalParameterPaths <- NULL
@@ -254,6 +218,7 @@ runSU <- function(simulation,
     })
     additionalParameterPaths <- setdiff(additionalParameterPaths, customParameterPaths)
   }
+  allParameterPaths <- c(customParameterPaths, additionalParameterPaths)
 
   # Set outputs
   outputPaths <- sapply(outputs, function(op) {
@@ -264,7 +229,7 @@ runSU <- function(simulation,
 
   checkParametersExistInSimulation(
     simulation = simulation,
-    parameterPaths = c(additionalParameterPaths, customParameterPaths),
+    parameterPaths = allParameterPaths,
     simulationName = "simulation",
     stopIfNotFound = TRUE
   )
@@ -280,7 +245,7 @@ runSU <- function(simulation,
   if (!is.null(DDIsimulation)) {
     checkParametersExistInSimulation(
       simulation = DDIsimulation,
-      parameterPaths = c(additionalParameterPaths, customParameterPaths),
+      parameterPaths = allParameterPaths,
       simulationName = "DDI simulation",
       stopIfNotFound = TRUE
     )
@@ -293,6 +258,32 @@ runSU <- function(simulation,
     )
   }
 
+  # Set the nominal parameter values in the simulations to the medians of the
+  # customParameters.  Writing a value to a parameter that is computed by a
+  # formula replaces the formula by that value, so that the parameter no longer
+  # responds to the parameters on which it depends.  Formula parameters whose
+  # median equals their formula value are therefore left on their formula
+  # (formulaParameterPaths) and are only held fixed while they are themselves
+  # perturbed.  The simulations are restored to their original state on exit.
+  formulaParameterPaths <- NULL
+  DDIformulaParameterPaths <- NULL
+  dependencies <- NULL
+  if (!is.null(customParameters)) {
+    parameterStates <- getParameterStates(simulation, customParameterPaths)
+    on.exit(restoreParameterStates(simulation, parameterStates), add = TRUE)
+    simulationSettings <- setParameterMediansInSimulation(simulation, customParameters, parameterStates, allParameterPaths, "simulation")
+    formulaParameterPaths <- simulationSettings$formulaParameterPaths
+    dependencies <- simulationSettings$dependencies
+
+    if (!is.null(DDIsimulation)) {
+      DDIparameterStates <- getParameterStates(DDIsimulation, customParameterPaths)
+      on.exit(restoreParameterStates(DDIsimulation, DDIparameterStates), add = TRUE)
+      DDIsimulationSettings <- setParameterMediansInSimulation(DDIsimulation, customParameters, DDIparameterStates, allParameterPaths, "DDI simulation")
+      DDIformulaParameterPaths <- DDIsimulationSettings$formulaParameterPaths
+      dependencies <- unique(rbind.data.frame(dependencies, DDIsimulationSettings$dependencies))
+    }
+  }
+
   simulation$outputSelections$clear()
   ospsuite::addOutputs(quantitiesOrPaths = names(outputs), simulation = simulation)
 
@@ -302,7 +293,6 @@ runSU <- function(simulation,
     ospsuite::addOutputs(quantitiesOrPaths = names(outputs), simulation = DDIsimulation)
   }
 
-  allParameterPaths <- c(customParameterPaths, additionalParameterPaths)
   sensitivityDataframe <- getLocalSensitivity(simulation,
     DDIsimulation = DDIsimulation,
     parameterPaths = allParameterPaths,
@@ -310,7 +300,10 @@ runSU <- function(simulation,
     variationRange = variationRange,
     numberOfSteps = numberOfSensitivityAnalysisSteps,
     runParallel = TRUE,
-    updateProgress = updateProgressSensitivity
+    updateProgress = updateProgressSensitivity,
+    parameterLayers = getParameterLayers(allParameterPaths, dependencies),
+    formulaParameterPaths = formulaParameterPaths,
+    DDIformulaParameterPaths = DDIformulaParameterPaths
   )
 
   sensitiveParameterPaths <- allParameterPaths
@@ -456,10 +449,6 @@ runSU <- function(simulation,
   }
 
   print(allSUResults)
-
-  if (!is.null(originalParameterValues)) {
-    ospsuite::setParameterValuesByPath(parameterPaths = names(originalParameterValues), values = unname(originalParameterValues), simulation = simulation)
-  }
 
   return(suResults)
 }

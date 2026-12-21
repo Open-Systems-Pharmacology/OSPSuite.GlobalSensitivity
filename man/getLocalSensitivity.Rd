@@ -12,7 +12,10 @@ getLocalSensitivity(
   variationRange = 0.1,
   numberOfSteps = 2,
   runParallel = TRUE,
-  updateProgress = NULL
+  updateProgress = NULL,
+  parameterLayers = NULL,
+  formulaParameterPaths = NULL,
+  DDIformulaParameterPaths = NULL
 )
 }
 \arguments{
@@ -31,6 +34,16 @@ getLocalSensitivity(
 \item{runParallel}{Logical value.  Sensitivity analysis computation is run in parallel when \code{TRUE}.}
 
 \item{updateProgress}{Logical value.  Updates shiny app GUI with sensitivity analysis progress when \code{TRUE}.}
+
+\item{parameterLayers}{List of character vectors that split the \code{parameterPaths} into groups in which no parameter
+depends on another, as returned by \code{getParameterLayers}.  One sensitivity analysis is run per group.  By default,
+all parameters are analyzed together.}
+
+\item{formulaParameterPaths}{Paths of the parameters in \code{parameterPaths} that are computed by a formula in the
+\code{simulation}.  They are held fixed at their current value only while the group to which they belong is analyzed, so
+that they respond to the perturbation of the parameters on which they depend.}
+
+\item{DDIformulaParameterPaths}{As \code{formulaParameterPaths}, for the \code{DDIsimulation}.}
 }
 \value{
 description

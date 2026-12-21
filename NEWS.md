@@ -17,6 +17,17 @@
   their settings, and the settings of the analyses) can be saved to a JSON file
   and loaded again in a later session.
 
+* Fixed `runSU()` freezing formula parameters. Setting every analyzed parameter
+  to the median of its distribution replaced the formula of each formula
+  parameter by a constant, so a parameter no longer responded when an analyzed
+  parameter on which it depends was perturbed, and the indirect effect was
+  missing from the sensitivity and uncertainty results. Formula parameters whose
+  median equals their formula value now stay on their formula and are only held
+  fixed while they are perturbed themselves. A formula parameter with a
+  different median is still held fixed at that median, with a warning if a
+  parameter on which it depends is analyzed as well. `runSU()` now also restores
+  the simulation, including its formulas, when it exits.
+
 # ospsuite.globalsensitivity 1.0.0
 
 First release of the package.
