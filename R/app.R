@@ -1551,6 +1551,8 @@ guiServer <- function(input, output, session) {
     )
   }
 
+  pngResolution <- 300
+
   pngDownload <- function(method) {
     downloadHandler(
       filename = function() paste0(plotMethods[[method]]$fileLabel, "_", results[[method]]$dateTime, ".zip"),
@@ -1565,7 +1567,10 @@ guiServer <- function(input, output, session) {
           for (entry in sets[[kind]]) {
             fileName <- file.path(plotDirectory, paste0(sanitizeFileName(paste(entry$output, entry$pk, kind, results[[method]]$dateTime, sep = "_")), ".png"))
             size <- plotMethods[[method]]$pngSize(entry$plot)
-            ggsave(filename = fileName, plot = entry$plot, width = size[1], height = size[2], units = "in", device = "png")
+            withShowtextDpi(pngResolution, ggsave(
+              filename = fileName, plot = entry$plot, width = size[1], height = size[2],
+              units = "in", dpi = pngResolution, device = "png"
+            ))
             fileNames <- c(fileNames, fileName)
           }
         }

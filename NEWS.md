@@ -20,6 +20,11 @@
   analyses in place of their bar graphs, and adds it to the ggplot and PNG
   downloads as separate plots. The ggplot download of these analyses is now a
   list with one element for the bar graphs and one for the Lowry plots.
+* Fixed the text of the plots in the PNG downloads of the `runGUI()` app being
+  about a third of its size. The `tlf` package, loaded with `ospsuite`, turns on
+  `showtext`, which drew the text for a 96 dpi screen in the 300 dpi PNG files.
+  The R code that the app generates for an analysis sets the `showtext`
+  resolution to 300 dpi as well, to match `ggsave()`.
 * Fixed the Lowry plot, which split the bar of every parameter into its
   first-order index and the same interaction term, one minus the sum of all
   first-order indices, and ignored the total-effect indices. Each bar is now the

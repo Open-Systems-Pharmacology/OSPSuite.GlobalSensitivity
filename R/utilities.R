@@ -133,6 +133,25 @@ checkOutputsExistInSimulation <- function(simulation, outputPaths, simulationNam
   return(outputPresent)
 }
 
+#' @title withShowtextDpi
+#' @description Evaluates code that draws plots with the resolution that `showtext` assumes set to `dpi`.
+#' The `tlf` package, loaded with `ospsuite`, turns on `showtext` for every plot of the R session.
+#' `showtext` draws text at a resolution of 96 dpi unless told otherwise, so text in a plot saved at
+#' a higher resolution is shrunk by the ratio of the two. The previous resolution is restored afterwards.
+#' @param dpi The resolution, in dots per inch, of the device on which `code` draws.
+#' @param code The code to evaluate.
+#' @return The value of `code`.
+#' @keywords internal
+withShowtextDpi <- function(dpi, code) {
+  if (!isNamespaceLoaded("showtext")) {
+    return(code)
+  }
+  previousDpi <- showtext::showtext_opts()$dpi
+  showtext::showtext_opts(dpi = dpi)
+  on.exit(showtext::showtext_opts(dpi = previousDpi), add = TRUE)
+  return(code)
+}
+
 squareTheCircle <- function(x) {
   x <- sub(pattern = "[)]", x = x, replacement = "]")
   x <- sub(pattern = "[(]", x = x, replacement = "[")

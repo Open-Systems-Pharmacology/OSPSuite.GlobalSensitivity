@@ -50,3 +50,15 @@ test_that("buildSettingsCMD records the distribution, its parameters and units f
   # PK parameter selections are listed for each output
   expect_true("PK selections for Out1 are C_max, AUC" %in% text)
 })
+
+test_that("withShowtextDpi sets the showtext resolution while drawing and restores it afterwards", {
+  skip_if_not_installed("showtext")
+  loadNamespace("showtext")
+  previousDpi <- showtext::showtext_opts()$dpi
+
+  expect_equal(withShowtextDpi(300, showtext::showtext_opts()$dpi), 300)
+  expect_equal(showtext::showtext_opts()$dpi, previousDpi)
+
+  expect_error(withShowtextDpi(300, stop("drawing failed")), "drawing failed")
+  expect_equal(showtext::showtext_opts()$dpi, previousDpi)
+})

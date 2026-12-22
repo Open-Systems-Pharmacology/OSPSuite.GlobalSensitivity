@@ -73,3 +73,13 @@ test_that("writeMorrisSensitivityFunctionToFile injects the requested sample cou
   expect_true(any(grepl("runMorris", code)))
   expect_true(any(grepl("numberOfSamples = 10", code)))
 })
+
+test_that("writeParametersAndOutputsToFile sets the showtext resolution to that of ggsave after loading the package", {
+  code <- writeParametersAndOutputsToFile(parametersList = list(), outputsList = list())
+
+  libraryLine <- which(code == "library(ospsuite.globalsensitivity)")
+  showtextLine <- which(code == "showtext::showtext_opts(dpi = 300)")
+  expect_length(showtextLine, 1)
+  expect_gt(showtextLine, libraryLine)
+  expect_no_error(parse(text = code))
+})
