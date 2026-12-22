@@ -20,6 +20,37 @@ guiDistributionArguments <- list(
   "LogNormal" = c("mean" = "Mean", "CV" = "Coefficient of variation")
 )
 
+# Default variation range of the local sensitivity analysis. A newly selected parameter gets the
+# log-uniform distribution with this variation range that runSU() gives the parameters it analyzes
+# without a distribution.
+guiDefaultVariationRange <- 0.2
+
+# Distributions whose bounds can also be set by a variation of the nominal value in percent, with their default variation.
+# Whichever the user entered last, the variation or a bound, sets the bounds.
+guiDefaultVariations <- c("Uniform" = 100 * guiDefaultVariationRange, "LogUniform" = 100 * guiDefaultVariationRange)
+
+guiVariationDescriptions <- c(
+  "Uniform" = "The minimum and maximum are the nominal value minus and plus this percentage of it.",
+  "LogUniform" = "The minimum and maximum are the nominal value divided and multiplied by 1 + this percentage / 100."
+)
+
+#' @title guiVariationBounds
+#' @description Bounds of a uniform or log-uniform distribution that varies a value by a percentage.
+#' A uniform distribution ranges from `value` minus `variation` percent of it to `value` plus that.
+#' A log-uniform distribution ranges from `value` divided by `1 + variation / 100` to `value` multiplied by it, as the
+#' distribution that `SAParameter` gives a parameter without a distribution.
+#' @param type `"Uniform"` or `"LogUniform"`.
+#' @param value The nominal value.
+#' @param variation The variation in percent.
+#' @return A list with the `minimum` and `maximum`.
+#' @noRd
+guiVariationBounds <- function(type, value, variation) {
+  fraction <- variation / 100
+  factors <- if (type == "LogUniform") c(1 / (1 + fraction), 1 + fraction) else c(1 - fraction, 1 + fraction)
+  bounds <- range(value * factors)
+  return(list(minimum = bounds[1], maximum = bounds[2]))
+}
+
 guiPKParameterChoices <- c("Cmax" = "C_max", "AUC (tEnd)" = "AUC_tEnd", "C (tEnd)" = "C_tEnd")
 
 guiTheme <- function() {
@@ -231,6 +262,7 @@ guiUI <- function() {
           div(
             class = "d-grid gap-2 mt-2",
             styledActionButton(inputId = runId, label = runLabel, icon = icon("play"), class = "btn-primary"),
+            shinyjs::hidden(styledActionButton(inputId = paste0(viewerId, "Stop"), label = "Stop analysis", icon = icon("stop"), class = "btn-danger")),
             styledDownloadButton(codeId, "Get R code", "code", "btn-outline-secondary")
           ),
           exports
@@ -255,6 +287,10 @@ guiUI <- function() {
           div(
             h1("OSP Global Sensitivity"),
             p("Local, global and uncertainty analyses for PK-Sim and MoBi simulations")
+          ),
+          # Shown when a simulation is loaded
+          shinyjs::hidden(
+            div(id = "saveConfigurationPanel", class = "ms-auto", styledDownloadButton("saveConfiguration", "Save configuration", "floppy-disk", "btn-light btn-sm"))
           )
         ),
         uiOutput("stepper")
@@ -281,6 +317,12 @@ guiUI <- function() {
                 h6("DDI simulation file ", tags$span(class = "badge text-bg-light fw-normal", "optional")),
                 p("A second simulation, e.g. with a perpetrator drug, to analyze drug-drug interaction ratios."),
                 fileInput(inputId = "DDIselectPKML", label = NULL, placeholder = "No file selected", accept = ".pkml", width = "100%")
+              ),
+              div(
+                class = "file-slot",
+                h6("Configuration file ", tags$span(class = "badge text-bg-light fw-normal", "optional")),
+                p("Restores the parameters, outputs and analysis settings saved with \"Save configuration\". The simulation files are not part of the configuration and must be selected above."),
+                fileInput(inputId = "selectConfiguration", label = NULL, placeholder = "No file selected", accept = ".json", width = "100%")
               ),
               uiOutput("loadedStatus")
             ),
@@ -325,7 +367,7 @@ guiUI <- function() {
               intro = "One-at-a-time sensitivity of each PK parameter to small parameter variations, optionally followed by an uncertainty analysis.",
               settings = tagList(
                 bslib::input_switch(id = "runSensitivityAnalysisForAllParameters", label = "Run for all constant parameters", value = FALSE),
-                numericInput(inputId = "variationRangeNumericInput", label = "Variation range", value = 0.2, min = 0, max = 1, step = 0.05),
+                numericInput(inputId = "variationRangeNumericInput", label = "Variation range", value = guiDefaultVariationRange, min = 0, max = 1, step = 0.05),
                 numericInput(inputId = "numberOfStepsNumericInput", label = "Number of steps", value = 2, min = 1, step = 1),
                 numericInput(inputId = "sensitivityThreshold", label = "Minimum sensitivity threshold", value = 0.1, min = 0, step = 0.05),
                 bslib::input_switch(id = "runUncertaintyCheckbox", label = "Run uncertainty analysis", value = FALSE),
@@ -401,8 +443,15 @@ guiServer <- function(input, output, session) {
     showModal(modalDialog(title = tagList(icon("triangle-exclamation", class = "text-danger"), " ", title), ..., easyClose = TRUE, footer = modalButton("Close")))
   }
 
-  # Simulations are kept outside the reactive graph so that reloading them after a failed run does not reset the trees
   simulations <- new.env()
+  # Simulation files are copied here because Shiny may delete an uploaded file when another one is selected
+  simulationFolder <- tempfile("simulations")
+  dir.create(simulationFolder)
+  copyUpload <- function(uploadPath) {
+    copyPath <- tempfile("simulation", tmpdir = simulationFolder, fileext = ".pkml")
+    error(!file.copy(uploadPath, copyPath), "The uploaded file could not be copied.")
+    return(copyPath)
+  }
   simulationVersion <- reactiveVal(0)
 
   # Each selected path is mapped to a key that is safe to use in input ids.
@@ -410,7 +459,10 @@ guiServer <- function(input, output, session) {
   keyRegistry <- new.env()
   keyRegistry$counter <- 0
   keyRegistry$keys <- character(0)
-  keyRegistry$rendered <- character(0)
+  # Values from a loaded configuration, named after the ids of their inputs
+  keyRegistry$restored <- list()
+  # Observers of the inputs of each key
+  keyRegistry$observers <- list()
   pathKey <- function(path) {
     if (!path %in% names(keyRegistry$keys)) {
       keyRegistry$counter <- keyRegistry$counter + 1
@@ -427,14 +479,16 @@ guiServer <- function(input, output, session) {
   outputNameId <- function(key) paste0("outName_", key)
   outputPKId <- function(key) paste0("outPK_", key)
 
-  # Value of an input, or `default` if the input has not been rendered yet
-  currentValue <- function(id, default) {
-    value <- isolate(input[[id]])
-    if (is.null(value) && !id %in% keyRegistry$rendered) {
-      return(default)
+  # Value of an input. Before the browser has sent it, this is the value from the loaded configuration or else `default`.
+  # An input that was sent may also be NULL, if no PK parameter is ticked.
+  inputValue <- function(id, default) {
+    value <- input[[id]]
+    if (is.null(value) && !id %in% isolate(names(input))) {
+      return(keyRegistry$restored[[id]] %||% default)
     }
     return(value)
   }
+  currentValue <- function(id, default) isolate(inputValue(id, default))
 
   # ---- Navigation ----
   currentStep <- reactiveVal(1)
@@ -471,23 +525,43 @@ guiServer <- function(input, output, session) {
 
   # ---- Simulation loading ----
   observeEvent(input$loadPKML, {
+    if (!is.null(runningMethod())) {
+      showError("An analysis is running", "Please stop the running analysis, or wait until it is finished, before loading another simulation.")
+      return()
+    }
     if (is.null(input$selectPKML$datapath)) {
       showError("No simulation selected", "Please select a PKML simulation file.")
       return()
     }
 
+    configuration <- NULL
+    if (!is.null(input$selectConfiguration$datapath)) {
+      configuration <- tryCatch(readGuiConfiguration(input$selectConfiguration$datapath), error = function(e) {
+        showError("Could not load configuration", conditionMessage(e))
+        return(NULL)
+      })
+      if (is.null(configuration)) {
+        return()
+      }
+    }
+
     loaded <- tryCatch(
       withProgress(message = "Loading simulation", value = 0.2, {
-        main <- ospsuite::loadSimulation(filePath = input$selectPKML$datapath)
+        simFile <- copyUpload(input$selectPKML$datapath)
+        main <- ospsuite::loadSimulation(filePath = simFile)
+        ddiFile <- NULL
         ddi <- NULL
         if (!is.null(input$DDIselectPKML$datapath)) {
           incProgress(0.4, message = "Loading DDI simulation")
-          ddi <- ospsuite::loadSimulation(filePath = input$DDIselectPKML$datapath)
+          ddiFile <- copyUpload(input$DDIselectPKML$datapath)
+          ddi <- ospsuite::loadSimulation(filePath = ddiFile)
         }
         incProgress(0.3, message = "Building simulation trees")
         list(
           sim = main,
           ddi = ddi,
+          simFile = simFile,
+          ddiFile = ddiFile,
           parameterTree = guiSelectionTree(ospsuite::getSimulationTree(simulationOrFilePath = main, quantityType = "Parameter")),
           outputTree = guiSelectionTree(ospsuite::getSimulationTree(simulationOrFilePath = main, quantityType = c("Molecule", "Observer")))
         )
@@ -506,14 +580,19 @@ guiServer <- function(input, output, session) {
     simulations$parameterTree <- loaded$parameterTree
     simulations$outputTree <- loaded$outputTree
     simulations$files <- list(
-      sim = input$selectPKML$datapath,
-      ddi = input$DDIselectPKML$datapath,
+      sim = loaded$simFile,
+      ddi = loaded$ddiFile,
       simName = input$selectPKML$name,
-      ddiName = input$DDIselectPKML$name
+      ddiName = input$DDIselectPKML$name,
+      configurationName = input$selectConfiguration$name
     )
 
     keyRegistry$keys <- character(0)
-    keyRegistry$rendered <- character(0)
+    keyRegistry$restored <- list()
+    for (observers in keyRegistry$observers) {
+      lapply(observers, function(observer) observer$destroy())
+    }
+    keyRegistry$observers <- list()
     rm(list = ls(parameterDefaultsCache), envir = parameterDefaultsCache)
     parameterPaths(character(0))
     outputPaths(character(0))
@@ -522,23 +601,16 @@ guiServer <- function(input, output, session) {
       setDownloadsEnabled(method, FALSE)
     }
 
+    if (!is.null(configuration)) {
+      restoreConfiguration(configuration)
+    }
+
     simulationVersion(simulationVersion() + 1)
-    maxStep(2)
+    shinyjs::show("saveConfigurationPanel")
+    # All steps are available for a restored configuration, because its settings are checked again before each run
+    maxStep(if (length(outputPaths()) > 0) length(guiSteps) else 2)
     goToStep(2)
   })
-
-  # Reload simulations from file, e.g. after an analysis failed and may have left modified parameter values behind
-  reloadSimulations <- function() {
-    tryCatch(
-      {
-        simulations$sim <- ospsuite::loadSimulation(filePath = simulations$files$sim)
-        if (!is.null(simulations$files$ddi)) {
-          simulations$ddi <- ospsuite::loadSimulation(filePath = simulations$files$ddi)
-        }
-      },
-      error = function(e) NULL
-    )
-  }
 
   output$loadedStatus <- renderUI({
     req(simulationVersion() > 0)
@@ -546,7 +618,11 @@ guiServer <- function(input, output, session) {
     div(
       class = "loaded-status",
       icon("circle-check"),
-      paste0("Loaded ", files$simName, if (!is.null(files$ddiName)) paste0(" and ", files$ddiName))
+      paste0(
+        "Loaded ", files$simName,
+        if (!is.null(files$ddiName)) paste0(" and ", files$ddiName),
+        if (!is.null(files$configurationName)) paste0(" with configuration ", files$configurationName)
+      )
     )
   })
 
@@ -561,9 +637,6 @@ guiServer <- function(input, output, session) {
 
   # Quantity paths of the leaves ticked in a shinyTree
   selectedTreePaths <- function(tree, selectionTree) {
-    if (is.null(tree) || simulationVersion() == 0) {
-      return(character(0))
-    }
     selected <- shinyTree::get_selected(tree = tree, format = "names")
     treePaths <- vapply(selected, function(node) {
       ospsuite::toPathString(c(attr(x = node, "ancestry"), as.character(node)))
@@ -575,10 +648,12 @@ guiServer <- function(input, output, session) {
   parameterPaths <- reactiveVal(character(0))
   outputPaths <- reactiveVal(character(0))
 
-  parameterTreeSelection <- debounce(reactive(selectedTreePaths(input$parameterTree, simulations$parameterTree)), 300)
-  outputTreeSelection <- debounce(reactive(selectedTreePaths(input$outputTree, simulations$outputTree)), 300)
-  observe(parameterPaths(parameterTreeSelection()))
-  observe(outputPaths(outputTreeSelection()))
+  # The selection is only updated when the browser sends a tree. After another simulation is loaded, the inputs still
+  # contain the previous trees until the new ones are shown.
+  parameterTreeInput <- debounce(reactive(input$parameterTree), 300)
+  outputTreeInput <- debounce(reactive(input$outputTree), 300)
+  observeEvent(parameterTreeInput(), parameterPaths(selectedTreePaths(parameterTreeInput(), simulations$parameterTree)))
+  observeEvent(outputTreeInput(), outputPaths(selectedTreePaths(outputTreeInput(), simulations$outputTree)))
 
   countBadge <- function(n, singular, plural) {
     span(class = "count-badge", paste(n, if (n == 1) singular else plural, "selected"))
@@ -615,14 +690,20 @@ guiServer <- function(input, output, session) {
       unit <- "Unitless"
     }
 
+    variationDefaults <- function(type) {
+      c(guiVariationBounds(type, value, guiDefaultVariations[[type]]), variation = guiDefaultVariations[[type]])
+    }
     defaults <- list(
       value = value,
       dimension = dimension,
       unit = unit,
       units = units,
+      # The log-uniform distribution that SAParameter gives a parameter without a distribution.
+      # A log-uniform distribution needs a positive value, so other parameters default to a uniform one.
+      type = if (isTRUE(value > 0)) "LogUniform" else "Uniform",
       arguments = list(
-        "Uniform" = list(minimum = min(0.9 * value, 1.1 * value), maximum = max(0.9 * value, 1.1 * value)),
-        "LogUniform" = list(minimum = min(0.1 * value, 10 * value), maximum = max(0.1 * value, 10 * value)),
+        "Uniform" = variationDefaults("Uniform"),
+        "LogUniform" = variationDefaults("LogUniform"),
         "Normal" = list(mean = value, stdv = 1),
         "LogNormal" = list(mean = value, CV = 1)
       )
@@ -638,17 +719,25 @@ guiServer <- function(input, output, session) {
 
     distributionForms <- lapply(names(guiDistributionArguments), function(type) {
       arguments <- guiDistributionArguments[[type]]
+      # A variation shows the bounds that it sets
+      variationValues <- isolate(shownVariationBounds(path, type))
       argumentInputs <- lapply(names(arguments), function(argument) {
         id <- parameterArgumentId(key, type, argument)
-        numericInput(inputId = id, label = arguments[[argument]], value = currentValue(id, defaults$arguments[[type]][[argument]]), width = "100%")
+        value <- variationValues[[argument]] %||% currentValue(id, defaults$arguments[[type]][[argument]])
+        numericInput(inputId = id, label = arguments[[argument]], value = value, width = "100%")
       })
+      if (type %in% names(guiDefaultVariations)) {
+        id <- parameterArgumentId(key, type, "variation")
+        label <- tagList("Variation (%) ", bslib::tooltip(icon("circle-info"), guiVariationDescriptions[[type]], " Entering a minimum or maximum clears it."))
+        argumentInputs <- c(list(numericInput(inputId = id, label = label, value = currentValue(id, defaults$arguments[[type]]$variation), min = 0, width = "100%")), argumentInputs)
+      }
       conditionalPanel(
         condition = sprintf("input['%s'] === '%s'", typeId, type),
-        do.call(bslib::layout_columns, c(list(col_widths = c(6, 6)), argumentInputs))
+        do.call(bslib::layout_columns, c(list(col_widths = rep(12 / length(argumentInputs), length(argumentInputs))), argumentInputs))
       )
     })
 
-    card <- bslib::card(
+    bslib::card(
       class = "selection-card",
       bslib::card_header(
         span(class = "path-chip", path),
@@ -658,7 +747,7 @@ guiServer <- function(input, output, session) {
         bslib::layout_columns(
           col_widths = c(7, 5),
           textInput(inputId = parameterNameId(key), label = "Display name", value = currentValue(parameterNameId(key), path), width = "100%"),
-          selectInput(inputId = typeId, label = "Distribution", choices = names(guiDistributionArguments), selected = currentValue(typeId, "Uniform"), width = "100%")
+          selectInput(inputId = typeId, label = "Distribution", choices = names(guiDistributionArguments), selected = currentValue(typeId, defaults$type), width = "100%")
         ),
         bslib::layout_columns(
           col_widths = c(8, 4),
@@ -667,8 +756,6 @@ guiServer <- function(input, output, session) {
         )
       )
     )
-    keyRegistry$rendered <- union(keyRegistry$rendered, c(typeId, parameterNameId(key), parameterUnitId(key)))
-    return(card)
   }
 
   output$parametersUI <- renderUI({
@@ -682,7 +769,7 @@ guiServer <- function(input, output, session) {
   # ---- Outputs ----
   outputCard <- function(path) {
     key <- pathKey(path)
-    card <- bslib::card(
+    bslib::card(
       class = "selection-card",
       bslib::card_header(span(class = "path-chip", path)),
       bslib::card_body(
@@ -699,8 +786,6 @@ guiServer <- function(input, output, session) {
         )
       )
     )
-    keyRegistry$rendered <- union(keyRegistry$rendered, c(outputNameId(key), outputPKId(key)))
-    return(card)
   }
 
   output$outputsUI <- renderUI({
@@ -711,11 +796,254 @@ guiServer <- function(input, output, session) {
     div(class = "selection-list", lapply(paths, outputCard))
   })
 
+  # ---- Current settings ----
+  # Settings of a selected parameter or output as entered by the user, in the form in which they are saved
+  # The bounds of a distribution are set by its variation, unless the user entered a bound after the variation
+  parameterSettings <- function(path) {
+    key <- pathKey(path)
+    defaults <- parameterDefaults(path)
+    type <- inputValue(parameterTypeId(key), defaults$type)
+    unit <- inputValue(parameterUnitId(key), defaults$unit)
+    arguments <- lapply(stats::setNames(nm = names(guiDistributionArguments[[type]])), function(argument) {
+      inputValue(parameterArgumentId(key, type, argument), defaults$arguments[[type]][[argument]])
+    })
+    variation <- parameterVariation(key, type)
+    if (!is.null(variation)) {
+      arguments[c("minimum", "maximum")] <- guiVariationBounds(type, nominalValue(path, unit), variation)
+      arguments$variation <- variation
+    }
+    list(
+      path = path,
+      displayName = inputValue(parameterNameId(key), path),
+      unit = unit,
+      distribution = c(list(type = type), arguments)
+    )
+  }
+
+  # Variation in percent that sets the bounds of a distribution, or NULL if the bounds are set by the user
+  parameterVariation <- function(key, type) {
+    if (!type %in% names(guiDefaultVariations)) {
+      return(NULL)
+    }
+    id <- parameterArgumentId(key, type, "variation")
+    variation <- inputValue(id, guiDefaultVariations[[type]])
+    if (isTRUE(boundsEntered[[id]]) || length(variation) != 1 || is.na(variation)) {
+      return(NULL)
+    }
+    return(variation)
+  }
+
+  # Nominal value of a parameter in one of its units
+  nominalValue <- function(path, unit) {
+    defaults <- parameterDefaults(path)
+    if (identical(unit, defaults$unit)) {
+      return(defaults$value)
+    }
+    ospUnit <- function(unit) if (unit == "Unitless") "" else unit
+    return(ospsuite::toUnit(quantityOrDimension = defaults$dimension, values = defaults$value, targetUnit = ospUnit(unit), sourceUnit = ospUnit(defaults$unit)))
+  }
+
+  # ---- Variations ----
+  # Names are the ids of variation inputs. TRUE if the user entered a bound of the distribution after its variation.
+  boundsEntered <- reactiveValues()
+
+  # Bounds that a valid variation gives a distribution, in the unit of the parameter, or NULL
+  variationBounds <- function(path, type) {
+    key <- pathKey(path)
+    variation <- parameterVariation(key, type)
+    if (!isTRUE(variation > 0)) {
+      return(NULL)
+    }
+    return(guiVariationBounds(type, nominalValue(path, inputValue(parameterUnitId(key), parameterDefaults(path)$unit)), variation))
+  }
+
+  # The bounds that a variation sets are shown rounded, but used exactly
+  shownVariationBounds <- function(path, type) lapply(variationBounds(path, type), signif, digits = 6)
+
+  # Keeps the bounds of the distributions of a parameter and their variations in step:
+  # a variation shows its bounds in the inputs of the bounds, and a bound that the user enters clears the variation.
+  observeVariations <- function(path) {
+    key <- pathKey(path)
+    if (!is.null(keyRegistry$observers[[key]])) {
+      return()
+    }
+    keyRegistry$observers[[key]] <- do.call(c, lapply(names(guiDefaultVariations), function(type) {
+      variationId <- parameterArgumentId(key, type, "variation")
+      showBounds <- function() {
+        bounds <- shownVariationBounds(path, type)
+        for (argument in names(bounds)) {
+          updateNumericInput(session, parameterArgumentId(key, type, argument), value = bounds[[argument]])
+        }
+      }
+      boundObservers <- lapply(c("minimum", "maximum"), function(argument) {
+        boundId <- parameterArgumentId(key, type, argument)
+        observeEvent(input[[boundId]], {
+          if (is.null(parameterVariation(key, type))) {
+            return()
+          }
+          # A bound that the variation showed comes back from the browser
+          bound <- shownVariationBounds(path, type)[[argument]]
+          if (!is.null(bound) && isTRUE(abs(input[[boundId]] - bound) <= 1e-9 * abs(bound))) {
+            return()
+          }
+          boundsEntered[[variationId]] <- TRUE
+          updateNumericInput(session, variationId, value = "")
+        }, ignoreInit = TRUE)
+      })
+      c(
+        list(
+          observeEvent(input[[variationId]], {
+            if (!is.na(input[[variationId]])) {
+              boundsEntered[[variationId]] <- FALSE
+            }
+            showBounds()
+          }, ignoreInit = TRUE),
+          # The variation is of the nominal value in the unit of the bounds
+          observeEvent(input[[parameterUnitId(key)]], showBounds(), ignoreInit = TRUE)
+        ),
+        boundObservers
+      )
+    }))
+  }
+  observeEvent(parameterPaths(), {
+    for (path in parameterPaths()) {
+      observeVariations(path)
+    }
+  })
+
+  outputSettings <- function(path) {
+    key <- pathKey(path)
+    list(
+      path = path,
+      displayName = inputValue(outputNameId(key), path),
+      pkParameters = inputValue(outputPKId(key), "C_max")
+    )
+  }
+
+  displayNameOrPath <- function(settings) {
+    displayName <- trimws(settings$displayName)
+    return(if (displayName == "") settings$path else displayName)
+  }
+
+  # ---- Saving and restoring the configuration ----
+  output$saveConfiguration <- downloadHandler(
+    filename = function() {
+      simulationName <- sub("\\.pkml$", "", simulations$files$simName, ignore.case = TRUE)
+      paste0(sanitizeFileName(simulationName), "_configuration_", timestamp(), ".json")
+    },
+    content = function(file) {
+      writeGuiConfiguration(
+        configuration = list(
+          simulation = list(file = simulations$files$simName, ddiFile = simulations$files$ddiName),
+          parameters = lapply(parameterPaths(), parameterSettings),
+          outputs = lapply(outputPaths(), outputSettings),
+          analyses = lapply(guiAnalysisSettings, function(inputIds) lapply(inputIds, function(id) input[[id]]))
+        ),
+        file = file
+      )
+    }
+  )
+
+  # Applies a configuration to the simulation that was just loaded, and tells the user what could not be restored
+  restoreConfiguration <- function(configuration) {
+    files <- simulations$files
+    notes <- list()
+    # Without white space between the name and the punctuation that follows it
+    name <- function(x) strong(x, .noWS = "outside")
+    addNote <- function(...) notes[[length(notes) + 1]] <<- tags$li(...)
+
+    if (configuration$simulation$file != files$simName) {
+      addNote("The configuration was saved for the simulation ", name(configuration$simulation$file), ", but is applied to ", name(files$simName), ".")
+    }
+    savedDDI <- configuration$simulation$ddiFile
+    if (!is.null(savedDDI) && !identical(savedDDI, files$ddiName)) {
+      addNote("The configuration was saved with the DDI simulation ", name(savedDDI), ", but ", if (is.null(files$ddiName)) "no DDI simulation" else name(files$ddiName), " is selected.")
+    }
+
+    restored <- list()
+    selected <- list(parameters = character(0), outputs = character(0))
+    availablePaths <- function(selectionTree) unlist(as.list(selectionTree$leafPaths))
+
+    parametersInSimulation <- availablePaths(simulations$parameterTree)
+    for (parameter in configuration$parameters) {
+      path <- parameter$path
+      if (!path %in% parametersInSimulation) {
+        addNote("Parameter ", name(path), " is not in the simulation and was left out.")
+        next
+      }
+      # The distribution would have a different meaning in another unit
+      if (!parameter$unit %in% parameterDefaults(path)$units) {
+        addNote("Parameter ", name(path), " was left out because it cannot be specified in the unit ", name(parameter$unit), ".")
+        next
+      }
+      key <- pathKey(path)
+      type <- parameter$distribution$type
+      restored[[parameterNameId(key)]] <- parameter$displayName
+      restored[[parameterUnitId(key)]] <- parameter$unit
+      restored[[parameterTypeId(key)]] <- type
+      for (argument in names(guiDistributionArguments[[type]])) {
+        restored[[parameterArgumentId(key, type, argument)]] <- parameter$distribution[[argument]]
+      }
+      if (type %in% names(guiDefaultVariations)) {
+        # The bounds of a distribution saved without a variation were set by the user
+        restored[[parameterArgumentId(key, type, "variation")]] <- parameter$distribution$variation %||% NA_real_
+      }
+      selected$parameters <- union(selected$parameters, path)
+    }
+
+    outputsInSimulation <- availablePaths(simulations$outputTree)
+    for (savedOutput in configuration$outputs) {
+      path <- savedOutput$path
+      if (!path %in% outputsInSimulation) {
+        addNote("Output ", name(path), " is not in the simulation and was left out.")
+        next
+      }
+      key <- pathKey(path)
+      restored[[outputNameId(key)]] <- savedOutput$displayName
+      restored[[outputPKId(key)]] <- savedOutput$pkParameters
+      selected$outputs <- union(selected$outputs, path)
+    }
+
+    keyRegistry$restored <- restored
+    simulations$parameterTree <- tickSelectionTree(simulations$parameterTree, selected$parameters)
+    simulations$outputTree <- tickSelectionTree(simulations$outputTree, selected$outputs)
+    parameterPaths(selected$parameters)
+    outputPaths(selected$outputs)
+
+    for (analysis in names(configuration$analyses)) {
+      settings <- configuration$analyses[[analysis]]
+      for (setting in names(settings)) {
+        id <- guiAnalysisSettings[[analysis]][[setting]]
+        value <- settings[[setting]]
+        if (is.character(value)) {
+          updateTextInput(session, id, value = value)
+        } else if (isTRUE(value) || isFALSE(value)) {
+          bslib::update_switch(id, value = value, session = session)
+        } else {
+          updateNumericInput(session, id, value = value)
+        }
+      }
+    }
+
+    if (length(notes) > 0) {
+      showModal(modalDialog(
+        title = tagList(icon("circle-info", class = "text-warning"), " Please check the loaded configuration"),
+        tags$ul(notes),
+        easyClose = TRUE,
+        footer = modalButton("Close")
+      ))
+    } else {
+      showNotification("Configuration loaded.", type = "message")
+    }
+  }
+
   # ---- Building analysis inputs ----
-  checkDistributionArguments <- function(type, arguments, displayName) {
+  checkDistributionArguments <- function(type, arguments, displayName, variation = NULL) {
     problem <- NULL
     values <- unlist(arguments)
-    if (length(values) != length(arguments) || any(!is.finite(values))) {
+    if (!is.null(variation) && !(is.finite(variation) && variation > 0)) {
+      problem <- "the variation must be a positive percentage"
+    } else if (length(values) != length(arguments) || any(!is.finite(values))) {
       problem <- "all distribution values must be numbers"
     } else if (type %in% c("Uniform", "LogUniform") && !(arguments$minimum < arguments$maximum)) {
       problem <- "the minimum must be smaller than the maximum"
@@ -731,22 +1059,16 @@ guiServer <- function(input, output, session) {
 
   buildParameterList <- function() {
     parameterList <- lapply(parameterPaths(), function(path) {
-      key <- pathKey(path)
-      defaults <- parameterDefaults(path)
-      type <- input[[parameterTypeId(key)]] %||% "Uniform"
-      displayName <- trimws(input[[parameterNameId(key)]] %||% "")
-      if (displayName == "") {
-        displayName <- path
-      }
-      arguments <- lapply(stats::setNames(nm = names(guiDistributionArguments[[type]])), function(argument) {
-        input[[parameterArgumentId(key, type, argument)]] %||% defaults$arguments[[type]][[argument]]
-      })
-      checkDistributionArguments(type, arguments, displayName)
+      settings <- parameterSettings(path)
+      type <- settings$distribution$type
+      arguments <- settings$distribution[names(guiDistributionArguments[[type]])]
+      displayName <- displayNameOrPath(settings)
+      checkDistributionArguments(type, arguments, displayName, variation = settings$distribution$variation)
 
       SAParameter$new(
         simulation = simulations$sim,
         path = path,
-        unit = input[[parameterUnitId(key)]] %||% defaults$unit,
+        unit = settings$unit,
         displayName = displayName,
         parameterDistribution = do.call(distribution[[type]], arguments)
       )
@@ -760,17 +1082,12 @@ guiServer <- function(input, output, session) {
   buildOutputList <- function() {
     outputList <- list()
     for (path in outputPaths()) {
-      key <- pathKey(path)
-      pkParameters <- input[[outputPKId(key)]]
-      if (length(pkParameters) == 0) {
+      settings <- outputSettings(path)
+      if (length(settings$pkParameters) == 0) {
         next
       }
-      displayName <- trimws(input[[outputNameId(key)]] %||% "")
-      if (displayName == "") {
-        displayName <- path
-      }
-      outputList[[path]] <- SAOutput$new(simulation = simulations$sim, path = path, displayName = displayName)
-      for (pk in pkParameters) {
+      outputList[[path]] <- SAOutput$new(simulation = simulations$sim, path = path, displayName = displayNameOrPath(settings))
+      for (pk in settings$pkParameters) {
         outputList[[path]]$addPKParameter(standardPKParameter = pk)
       }
     }
@@ -854,7 +1171,7 @@ guiServer <- function(input, output, session) {
 
   output$setupSummary <- renderUI({
     req(simulationVersion() > 0)
-    nPK <- sum(vapply(outputPaths(), function(pth) length(input[[outputPKId(pathKey(pth))]]), integer(1)))
+    nPK <- sum(vapply(outputPaths(), function(pth) length(outputSettings(pth)$pkParameters), integer(1)))
     bslib::layout_column_wrap(
       width = "220px",
       class = "mb-3",
@@ -891,47 +1208,210 @@ guiServer <- function(input, output, session) {
     format(Sys.time(), "%Y%m%d_%H%M%S")
   }
 
-  # Runs `run`, which receives a function that creates progress bars, and stores its result in `results[[method]]`
-  executeAnalysis <- function(method, label, run, extra = list()) {
-    progressBars <- list()
-    on.exit(for (progress in progressBars) progress$close(), add = TRUE)
-    newProgress <- function(message) {
-      progress <- shiny::Progress$new()
-      progress$set(message = message, value = 0)
-      progressBars[[length(progressBars) + 1]] <<- progress
-      function(value, detail = NULL) {
-        progress$set(value = value, detail = detail)
+  runButtonIds <- list(su = "startLocalSA", sobol = "startGSA", efast = "startEFAST", morris = "startMorris")
+
+  # Only one analysis runs at a time, because each one uses all available cores.
+  # `runningMethod` is the method of that analysis and `currentRun` its background process, progress bars and settings.
+  runningMethod <- reactiveVal(NULL)
+  currentRun <- NULL
+
+  # Starts `analysis` in a background process. `progressMessages` are the messages of the progress bars to show,
+  # named after the arguments of the analysis function that update them.
+  # `acknowledgedWarnings` are warnings of the analysis that the user has already confirmed, which are not shown again.
+  startAnalysis <- function(method, label, analysis, arguments, progressMessages, extra = list(), acknowledgedWarnings = character(0)) {
+    if (!is.null(currentRun)) {
+      # A second click on the same button arrives here if it was made before the button was disabled
+      if (currentRun$method != method) {
+        showError("An analysis is already running", paste0("Please stop the running analysis (", currentRun$label, "), or wait until it is finished."))
       }
+      return()
+    }
+
+    message(paste("Starting", label, "..."))
+    background <- tryCatch(
+      startBackgroundAnalysis(
+        analysis = analysis,
+        arguments = arguments,
+        simulationFile = simulations$files$sim,
+        DDIsimulationFile = simulations$files$ddi,
+        progressArguments = names(progressMessages)
+      ),
+      error = function(e) {
+        showError(paste(label, "could not be started"), tags$pre(conditionMessage(e)))
+        return(NULL)
+      }
+    )
+    if (is.null(background)) {
+      return()
     }
 
     results[[method]] <- NULL
     setDownloadsEnabled(method, FALSE)
-    message(paste("Starting", label, "..."))
+    progressBars <- lapply(progressMessages, function(progressMessage) {
+      progress <- shiny::Progress$new(session)
+      progress$set(message = progressMessage, value = 0, detail = "Preparing...")
+      return(progress)
+    })
+    currentRun <<- c(background, list(method = method, label = label, extra = extra, progressBars = progressBars, progress = NULL, acknowledgedWarnings = acknowledgedWarnings))
+    shinyjs::disable(runButtonIds[[method]])
+    shinyjs::show(paste0(method, "Stop"))
+    runningMethod(method)
+  }
 
-    result <- tryCatch(
-      run(newProgress),
+  # Cleans up after the current run and returns it
+  endRun <- function() {
+    run <- currentRun
+    currentRun <<- NULL
+    for (progress in run$progressBars) {
+      progress$close()
+    }
+    unlink(run$progressFile)
+    shinyjs::enable(runButtonIds[[run$method]])
+    shinyjs::hide(paste0(run$method, "Stop"))
+    runningMethod(NULL)
+    return(run)
+  }
+
+  # Follows the running analysis
+  observe({
+    req(runningMethod())
+    invalidateLater(500, session)
+    isolate({
+      # Checked first so that everything the process wrote before it ended is read below
+      finished <- !currentRun$process$is_alive()
+      relayConsoleOutput(currentRun$process)
+      if (finished) {
+        finishAnalysis()
+      } else {
+        updateProgressBars()
+      }
+    })
+  })
+
+  updateProgressBars <- function() {
+    progress <- readProgress(currentRun$progressFile, previous = currentRun$progress)
+    for (argument in names(progress$latest)) {
+      update <- progress$latest[[argument]]
+      if (!identical(update, currentRun$progress$latest[[argument]])) {
+        currentRun$progressBars[[argument]]$set(value = update$value, detail = update$detail)
+      }
+    }
+    currentRun$progress <<- progress
+  }
+
+  finishAnalysis <- function() {
+    run <- endRun()
+    result <- backgroundResult(run$process)
+    if (!is.null(result$error)) {
+      showError(
+        paste(run$label, "failed"),
+        p("Verify whether the PKML model can be successfully run at all points in the specified parameter space."),
+        tags$pre(result$error)
+      )
+      return()
+    }
+    if (is.null(result$output$Results)) {
+      showError(paste(run$label, "returned no results"), "No non-negligible sensitivities were found.")
+      return()
+    }
+
+    results[[run$method]] <- c(list(output = result$output, dateTime = timestamp()), run$extra)
+    setDownloadsEnabled(run$method, TRUE)
+    showNotification(paste(run$label, "completed."), type = "message")
+    warningMessages <- setdiff(result$warnings, run$acknowledgedWarnings)
+    if (length(warningMessages) > 0) {
+      showModal(modalDialog(
+        title = tagList(icon("triangle-exclamation", class = "text-warning"), " ", paste(run$label, "completed with warnings")),
+        lapply(warningMessages, function(warningMessage) tags$pre(style = "white-space: pre-wrap;", warningMessage)),
+        easyClose = TRUE,
+        footer = modalButton("Close")
+      ))
+    }
+  }
+
+  lapply(names(runButtonIds), function(method) {
+    observeEvent(input[[paste0(method, "Stop")]], {
+      # The analysis may have finished just before the click
+      req(identical(runningMethod(), method))
+      currentRun$process$kill()
+      run <- endRun()
+      message(paste("Stopped", run$label))
+      showNotification(paste(run$label, "stopped."), type = "warning")
+    })
+  })
+
+  # Do not leave an analysis running after the browser window is closed, or after the app is
+  # interrupted from the R console, in which case the sessions are not ended
+  cleanUp <- function() {
+    if (!is.null(currentRun)) {
+      currentRun$process$kill()
+      unlink(currentRun$progressFile)
+      currentRun <<- NULL
+    }
+    unlink(simulationFolder, recursive = TRUE)
+  }
+  # Without a session, the callback is registered for the end of the app. It is removed when the session ends,
+  # because it would otherwise keep the simulations and results of the session in memory until the app ends.
+  removeAppCallback <- onStop(cleanUp, session = NULL)
+  session$onSessionEnded(function() {
+    cleanUp()
+    removeAppCallback()
+  })
+
+  # Sobol, EFAST and Morris analyses sample all parameters independently, which cuts the formula of a parameter that
+  # depends on another selected parameter. The user is asked to confirm before such an analysis is started.
+  # `pendingAnalysis` holds the arguments of `startAnalysis` while the confirmation is shown.
+  pendingAnalysis <- NULL
+
+  startSamplingAnalysis <- function(method, label, analysis, arguments, progressMessages) {
+    startArguments <- list(method = method, label = label, analysis = analysis, arguments = arguments, progressMessages = progressMessages)
+    if (!is.null(currentRun)) {
+      do.call(startAnalysis, startArguments)
+      return()
+    }
+
+    parameterPaths <- vapply(arguments$parameters, function(par) par$path, character(1))
+    displayNames <- stats::setNames(vapply(arguments$parameters, function(par) par$displayName, character(1)), parameterPaths)
+    dependencies <- tryCatch(
+      findSampledParameterDependencies(parameterPaths, simulations$sim, simulations$ddi),
       error = function(e) {
-        showError(
-          paste(label, "failed"),
-          p("Verify whether the PKML model can be successfully run at all points in the specified parameter space."),
-          tags$pre(conditionMessage(e))
-        )
-        reloadSimulations()
+        # The check is repeated by the analysis itself, which then reports the problem
+        message(paste("Could not check the dependencies between the selected parameters:", conditionMessage(e)))
         return(NULL)
       }
     )
-    if (is.null(result)) {
-      return()
-    }
-    if (is.null(result$Results)) {
-      showError(paste(label, "returned no results"), "No non-negligible sensitivities were found.")
+    if (is.null(dependencies) || nrow(dependencies) == 0) {
+      do.call(startAnalysis, startArguments)
       return()
     }
 
-    results[[method]] <- c(list(output = result, dateTime = timestamp()), extra)
-    setDownloadsEnabled(method, TRUE)
-    showNotification(paste(label, "completed."), type = "message")
+    pendingAnalysis <<- c(startArguments, list(acknowledgedWarnings = sampledParameterDependenciesMessage(dependencies)))
+    showModal(modalDialog(
+      title = tagList(icon("triangle-exclamation", class = "text-warning"), " Selected parameters depend on each other"),
+      p("Some of the selected parameters are computed by a formula from other selected parameters:"),
+      tags$table(
+        class = "table table-sm",
+        tags$thead(tags$tr(tags$th("Upstream parameter"), tags$th("Dependent parameter"))),
+        tags$tbody(lapply(seq_len(nrow(dependencies)), function(row) {
+          tags$tr(tags$td(displayNames[[dependencies$upstream[row]]]), tags$td(displayNames[[dependencies$dependent[row]]]))
+        }))
+      ),
+      p(
+        "The ", label, " samples all selected parameters independently, which replaces these formulas by the sampled values.",
+        "The results for an upstream parameter will therefore not include its effect through the dependent parameter."
+      ),
+      p("To include that effect, cancel and deselect the dependent parameter in the Parameters step."),
+      footer = tagList(modalButton("Cancel"), actionButton("confirmPendingAnalysis", "Run anyway", class = "btn-warning"))
+    ))
   }
+
+  observeEvent(input$confirmPendingAnalysis, {
+    removeModal()
+    startArguments <- pendingAnalysis
+    pendingAnalysis <<- NULL
+    req(startArguments)
+    do.call(startAnalysis, startArguments)
+  })
 
   observeEvent(input$startLocalSA, {
     analysisInputs <- collectAnalysisInputs(requireParameters = !isTRUE(input$runSensitivityAnalysisForAllParameters))
@@ -962,14 +1442,15 @@ guiServer <- function(input, output, session) {
       }
     }
 
-    executeAnalysis("su", "Local sensitivity analysis", extra = list(uncertainty = runUncertainty), run = function(newProgress) {
-      customParameters <- analysisInputs$parameters
-      if (length(customParameters) == 0) {
-        customParameters <- NULL
-      }
-      runSU(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    customParameters <- analysisInputs$parameters
+    if (length(customParameters) == 0) {
+      customParameters <- NULL
+    }
+    startAnalysis(
+      method = "su",
+      label = "Local sensitivity analysis",
+      analysis = "runSU",
+      arguments = list(
         runUncertaintyAnalysis = runUncertainty,
         evaluateForAllParameters = isTRUE(input$runSensitivityAnalysisForAllParameters),
         customParameters = customParameters,
@@ -981,11 +1462,14 @@ guiServer <- function(input, output, session) {
         saveFolder = NULL,
         saveResults = FALSE,
         numberOfUncertaintyAnalysisSamples = input$numberOfUncertaintySamples,
-        runParallel = TRUE,
-        updateProgressSensitivity = newProgress("Computing local sensitivity"),
-        updateProgressUncertainty = if (runUncertainty) newProgress("Computing uncertainty")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = c(
+        list(updateProgressSensitivity = "Computing local sensitivity"),
+        if (runUncertainty) list(updateProgressUncertainty = "Computing uncertainty")
+      ),
+      extra = list(uncertainty = runUncertainty)
+    )
   })
 
   observeEvent(input$startGSA, {
@@ -993,17 +1477,18 @@ guiServer <- function(input, output, session) {
     if (is.null(analysisInputs) || !checkWholeNumber(input$numberOfSamplesGSA, "Number of samples", 2)) {
       return()
     }
-    executeAnalysis("sobol", "Sobol sensitivity analysis", function(newProgress) {
-      runSobol(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    startSamplingAnalysis(
+      method = "sobol",
+      label = "Sobol sensitivity analysis",
+      analysis = "runSobol",
+      arguments = list(
         parameters = analysisInputs$parameters,
         outputs = analysisInputs$outputs,
         numberOfSamples = input$numberOfSamplesGSA,
-        runParallel = TRUE,
-        updateProgress = newProgress("Computing Sobol sensitivity")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = list(updateProgress = "Computing Sobol sensitivity")
+    )
   })
 
   observeEvent(input$startEFAST, {
@@ -1011,17 +1496,18 @@ guiServer <- function(input, output, session) {
     if (is.null(analysisInputs) || !checkWholeNumber(input$numberOfReSamplesEFAST, "Number of re-sampling runs", 1)) {
       return()
     }
-    executeAnalysis("efast", "EFAST sensitivity analysis", function(newProgress) {
-      runEFAST(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    startSamplingAnalysis(
+      method = "efast",
+      label = "EFAST sensitivity analysis",
+      analysis = "runEFAST",
+      arguments = list(
         parameters = analysisInputs$parameters,
         outputs = analysisInputs$outputs,
         numberOfResamples = input$numberOfReSamplesEFAST,
-        runParallel = TRUE,
-        updateProgress = newProgress("Computing EFAST sensitivity")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = list(updateProgress = "Computing EFAST sensitivity")
+    )
   })
 
   observeEvent(input$startMorris, {
@@ -1032,17 +1518,18 @@ guiServer <- function(input, output, session) {
     if (input$numberOfSamplesMorris < 2) {
       showNotification(HTML("Evaluation of the Morris interaction effect <em>&sigma;</em> requires 2 or more samples."), type = "warning", duration = 8)
     }
-    executeAnalysis("morris", "Morris sensitivity analysis", function(newProgress) {
-      runMorris(
-        simulation = simulations$sim,
-        DDIsimulation = simulations$ddi,
+    startSamplingAnalysis(
+      method = "morris",
+      label = "Morris sensitivity analysis",
+      analysis = "runMorris",
+      arguments = list(
         parameters = analysisInputs$parameters,
         outputs = analysisInputs$outputs,
         numberOfSamples = input$numberOfSamplesMorris,
-        runParallel = TRUE,
-        updateProgress = newProgress("Computing Morris sensitivity")
-      )
-    })
+        runParallel = TRUE
+      ),
+      progressMessages = list(updateProgress = "Computing Morris sensitivity")
+    )
   })
 
   # ---- Plots ----
@@ -1081,14 +1568,24 @@ guiServer <- function(input, output, session) {
     ),
     sobol = list(
       label = "Sobol",
-      plots = function(res) list(Sobol = generateSobolBarGraph(gsaResultsDataframe = res$output$Results)),
+      plots = function(res) {
+        list(
+          Sobol = generateSobolBarGraph(gsaResultsDataframe = res$output$Results),
+          Lowry = generateLowryPlot(gsaResultsDataframe = res$output$Results)
+        )
+      },
       fileLabel = "GSAPNG",
       height = function(plt) 520,
       pngSize = function(plt) c(max(5, 7 * numberOfPlottedParameters(plt) / 4), 7)
     ),
     efast = list(
       label = "EFAST",
-      plots = function(res) list(EFAST = generateEFASTBarGraph(gsaResultsDataframe = res$output$Results)),
+      plots = function(res) {
+        list(
+          EFAST = generateEFASTBarGraph(gsaResultsDataframe = res$output$Results),
+          Lowry = generateLowryPlot(gsaResultsDataframe = res$output$Results)
+        )
+      },
       fileLabel = "EFASTPNG",
       height = function(plt) 520,
       pngSize = function(plt) c(max(5, 7 * numberOfPlottedParameters(plt) / 4), 7)
@@ -1138,6 +1635,14 @@ guiServer <- function(input, output, session) {
 
     output[[paste0(method, "ResultsUI")]] <- renderUI({
       sets <- plotSets[[method]]()
+      if (length(sets) == 0 && identical(runningMethod(), method)) {
+        return(div(
+          class = "empty-state",
+          div(class = "empty-icon", icon("spinner", class = "fa-spin")),
+          h5("Analysis running"),
+          p("The results will appear here when the analysis is finished.")
+        ))
+      }
       if (length(sets) == 0) {
         return(div(
           class = "empty-state",
@@ -1191,14 +1696,17 @@ guiServer <- function(input, output, session) {
       filename = function() paste0(filePrefix, results[[method]]$dateTime, ".rds"),
       content = function(file) {
         plots <- plotMethods[[method]]$plots(results[[method]])
-        # Tornado plots keep their Sensitivity/Uncertainty grouping; the other methods have a single group
-        if (method != "su") {
+        # Tornado plots keep their Sensitivity/Uncertainty grouping and the Sobol and EFAST plots their
+        # bar graph/Lowry grouping; Morris has a single group, which is unwrapped
+        if (method != "su" && length(plots) == 1) {
           plots <- plots[[1]]
         }
         saveRDS(object = plots, file = file)
       }
     )
   }
+
+  pngResolution <- 300
 
   pngDownload <- function(method) {
     downloadHandler(
@@ -1214,7 +1722,10 @@ guiServer <- function(input, output, session) {
           for (entry in sets[[kind]]) {
             fileName <- file.path(plotDirectory, paste0(sanitizeFileName(paste(entry$output, entry$pk, kind, results[[method]]$dateTime, sep = "_")), ".png"))
             size <- plotMethods[[method]]$pngSize(entry$plot)
-            ggsave(filename = fileName, plot = entry$plot, width = size[1], height = size[2], units = "in", device = "png")
+            withShowtextDpi(pngResolution, ggsave(
+              filename = fileName, plot = entry$plot, width = size[1], height = size[2],
+              units = "in", dpi = pngResolution, device = "png"
+            ))
             fileNames <- c(fileNames, fileName)
           }
         }

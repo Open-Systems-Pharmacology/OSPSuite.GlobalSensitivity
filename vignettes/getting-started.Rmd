@@ -392,14 +392,23 @@ and select the PK parameters to be analyzed.
 
 In the final **Analyses** step, the user selects the sensitivity algorithm to
 run and specifies its run settings. Once run, a progress bar appears in the
-bottom right of the application. Upon completion, the results are plotted in the
-app, and the user may download the sensitivity results in the form of Excel
-`.xlsx` files, or download visualizations of the sensitivity results. In
+bottom right of the application. A running analysis can be stopped with the
+**Stop analysis** button, in which case no results are returned. Upon completion,
+the results are plotted in the app, and the user may download the sensitivity
+results in the form of Excel `.xlsx` files, or download visualizations of the sensitivity results. In
 addition, clicking the **Get R code** button corresponding to any of the
 sensitivity algorithms generates an R script from which the analyses may be run
 from R. This R script is generated based on the user-specified input parameters
 and their distributions as well as the user-selected outputs and their PK
 parameters.
+
+The **Save configuration** button at the top of the application saves the selected
+parameters and outputs, together with all their settings and those of the
+analyses, to a JSON file. To continue in a later session, select this file as the
+**Configuration file** in the **Simulation** step, in addition to the PKML
+simulation file(s). The simulations themselves are not saved in the
+configuration. Parameters and outputs of the configuration that do not exist in
+the selected simulation are left out and reported.
 
 ```{r gui-figures, echo = FALSE, eval = TRUE, out.width = "48%", fig.show = "hold", fig.cap = "The four steps of the accompanying R Shiny app graphical user interface to the OSP Global Sensitivity package."}
 knitr::include_graphics(c(

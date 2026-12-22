@@ -61,6 +61,7 @@ writeParametersAndOutputsToFile <- function(parametersList, outputsList) {
   # PREAMBLE
   code <- append(x = code, values = "rm(list = ls())")
   code <- append(x = code, values = "library(ospsuite.globalsensitivity)")
+  code <- append(x = code, values = "showtext::showtext_opts(dpi = 300)")
   code <- append(x = code, values = "\n")
   code <- append(x = code, values = "### REPLACE BELOW WITH CORRECT PKML FILE PATHS")
   code <- append(x = code, values = "simulationFilePath = 'PATH/TO/PKML/SIMULATION.pkml'")

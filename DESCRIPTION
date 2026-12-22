@@ -24,13 +24,18 @@ Depends:
     tictoc
 Imports:
     bslib (>= 0.6.0),
+    callr,
     htmltools,
     interp,
+    jsonlite,
     utils
 Suggests: 
     knitr,
+    pkgload,
     rmarkdown,
-    testthat (>= 3.0.0)
+    showtext,
+    testthat (>= 3.0.0),
+    withr
 VignetteBuilder: knitr
 Config/testthat/edition: 3
 Config/testthat/parallel: true
