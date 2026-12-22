@@ -90,6 +90,21 @@ test_that("an error in a background analysis is returned as a message", {
   expect_match(backgroundResult(run$process)$error, "Parameter with path Not|A|Parameter not found", fixed = TRUE)
 })
 
+test_that("runBackgroundJob returns the warnings raised by the analysis", {
+  warningAnalysis <- function(simulation) {
+    warning("first problem")
+    warning("first problem")
+    warning("second problem")
+    list(Results = data.frame(x = 1))
+  }
+  job <- list(analysis = warningAnalysis, arguments = list(simulation = NULL), simulationFile = NULL)
+  local_mocked_bindings(loadSimulation = function(...) NULL, .package = "ospsuite")
+
+  expect_message(result <- runBackgroundJob(job), "first problem")
+  expect_equal(result$warnings, c("first problem", "second problem"))
+  expect_s3_class(result$output$Results, "data.frame")
+})
+
 test_that("a background analysis can be killed while it is running", {
   skip_if_not_installed("ospsuite")
   skip_on_ci()

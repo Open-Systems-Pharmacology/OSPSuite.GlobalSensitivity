@@ -137,3 +137,73 @@ test_that("the GUI leaves out what is not in the simulation", {
     expect_equal(outputPaths(), "Organism|VenousBlood|Plasma|Aciclovir")
   }))
 })
+
+dependentParametersConfiguration <- function(dependentPath) {
+  configuration <- testConfiguration()
+  configuration$parameters <- lapply(
+    c("Aciclovir|Fraction unbound (plasma, reference value)", dependentPath),
+    function(path) {
+      unit <- if (path == "Aciclovir|Molecular weight") "g/mol" else "Unitless"
+      list(path = path, displayName = "", unit = unit, distribution = list(type = "LogUniform", minimum = 0.5, maximum = 0.6))
+    }
+  )
+  configuration$analyses$morris$numberOfSamples <- 1
+  return(configuration)
+}
+
+test_that("the GUI asks for confirmation before sampling parameters that depend on each other", {
+  skip_if_not_installed("ospsuite")
+  skip_on_ci()
+
+  file <- writeTestConfiguration(dependentParametersConfiguration("Aciclovir|Partition coefficient (blood cells/plasma)"))
+  suppressWarnings(shiny::testServer(guiServer, {
+    session$setInputs(selectPKML = simulationUpload(), selectConfiguration = list(name = "configuration.json", datapath = file), loadPKML = 1)
+    do.call(session$setInputs, analysisInputValues(testConfiguration()$analyses))
+    session$setInputs(numberOfSamplesMorris = 1)
+    # Variables of the server that are assigned after the test has started are read from the server itself
+    serverValue <- function(name) get(name, envir = environment(startAnalysis))
+
+    # Nothing is started before the user has confirmed
+    session$setInputs(startMorris = 1)
+    expect_null(serverValue("currentRun"))
+    expect_equal(serverValue("pendingAnalysis")$method, "morris")
+    expect_match(serverValue("pendingAnalysis")$acknowledgedWarnings, "'Aciclovir|Fraction unbound (plasma, reference value)' -> 'Aciclovir|Partition coefficient (blood cells/plasma)'", fixed = TRUE)
+
+    session$setInputs(confirmPendingAnalysis = 1)
+    expect_null(serverValue("pendingAnalysis"))
+    expect_equal(serverValue("currentRun")$method, "morris")
+    expect_equal(serverValue("currentRun")$acknowledgedWarnings, sampledParameterDependenciesMessage(data.frame(
+      upstream = "Aciclovir|Fraction unbound (plasma, reference value)",
+      dependent = "Aciclovir|Partition coefficient (blood cells/plasma)"
+    )))
+
+    # The analysis raises the warning that was confirmed, which is then not shown again
+    while (serverValue("currentRun")$process$is_alive()) {
+      Sys.sleep(0.2)
+    }
+    result <- backgroundResult(serverValue("currentRun")$process)
+    expect_null(result$error)
+    expect_length(setdiff(result$warnings, serverValue("currentRun")$acknowledgedWarnings), 0)
+    expect_length(result$warnings, 1)
+    cleanUp()
+  }))
+})
+
+test_that("the GUI starts a sampling analysis of independent parameters without confirmation", {
+  skip_if_not_installed("ospsuite")
+  skip_on_ci()
+
+  file <- writeTestConfiguration(dependentParametersConfiguration("Aciclovir|Molecular weight"))
+  suppressWarnings(shiny::testServer(guiServer, {
+    session$setInputs(selectPKML = simulationUpload(), selectConfiguration = list(name = "configuration.json", datapath = file), loadPKML = 1)
+    do.call(session$setInputs, analysisInputValues(testConfiguration()$analyses))
+    session$setInputs(numberOfSamplesMorris = 1)
+    # Variables of the server that are assigned after the test has started are read from the server itself
+    serverValue <- function(name) get(name, envir = environment(startAnalysis))
+
+    session$setInputs(startMorris = 1)
+    expect_null(serverValue("pendingAnalysis"))
+    expect_equal(serverValue("currentRun")$method, "morris")
+    cleanUp()
+  }))
+})

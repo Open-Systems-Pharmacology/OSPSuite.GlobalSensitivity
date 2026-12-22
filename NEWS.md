@@ -28,6 +28,15 @@
   parameter on which it depends is analyzed as well. `runSU()` now also restores
   the simulation, including its formulas, when it exits.
 
+* `runSobol()`, `runEFAST()` and `runMorris()` warn when a selected parameter is
+  computed by a formula from another selected parameter. These analyses sample
+  all parameters independently, so the results for the upstream parameter do not
+  include its effect through the dependent parameter. The warning names each
+  pair, so that one of the two can be deselected. The `runGUI()` app shows the
+  pairs before such an analysis is started and asks whether to run it anyway.
+* Warnings raised by an analysis started from the `runGUI()` app are shown in
+  the app when the analysis has ended.
+
 # ospsuite.globalsensitivity 1.0.0
 
 First release of the package.

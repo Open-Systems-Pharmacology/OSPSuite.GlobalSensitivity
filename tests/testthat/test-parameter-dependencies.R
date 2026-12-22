@@ -121,3 +121,46 @@ test_that("runSU captures the effect of a parameter through a dependent paramete
   expect_true(is.finite(both[[dependentPath]]))
   expect_gt(abs(both[[dependentPath]]), 0)
 })
+
+test_that("warnIndependentlySampledDependentParameters names each upstream and dependent parameter", {
+  skip_if_not_installed("ospsuite")
+  skip_on_ci()
+
+  simulation <- loadAciclovir()
+  paths <- c(upstreamPath, dependentPath)
+  statesBefore <- getParameterStates(simulation, paths)
+
+  expect_warning(
+    dependencies <- warnIndependentlySampledDependentParameters(paths, simulation),
+    paste0("'", upstreamPath, "' -> '", dependentPath, "'"),
+    fixed = TRUE
+  )
+  expect_equal(dependencies$upstream, upstreamPath)
+  expect_equal(dependencies$dependent, dependentPath)
+  expect_equal(getParameterStates(simulation, paths), statesBefore)
+
+  expect_no_warning(warnIndependentlySampledDependentParameters(c(upstreamPath, "Aciclovir|Molecular weight"), simulation))
+})
+
+test_that("runMorris warns about dependent parameters and still returns results", {
+  skip_if_not_installed("ospsuite")
+  skip_on_ci()
+
+  simulation <- loadAciclovir()
+  paths <- c(upstreamPath, dependentPath)
+  parameters <- lapply(paths, function(path) SAParameter$new(simulation = simulation, path = path))
+  output <- SAOutput$new(simulation = simulation, path = aciclovirOutputPath)
+  output$addPKParameter(standardPKParameter = "C_max")
+
+  expect_warning(
+    results <- runMorris(
+      simulation = simulation,
+      parameters = parameters,
+      outputs = list(output),
+      numberOfSamples = 2,
+      runParallel = FALSE
+    ),
+    "sampled independently"
+  )
+  expect_s3_class(results$Results, "data.frame")
+})

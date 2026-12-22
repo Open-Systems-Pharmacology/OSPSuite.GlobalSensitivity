@@ -275,3 +275,66 @@ setParameterMediansInSimulation <- function(simulation, parameters, states, allP
     dependencies = dependencies[dependencies$dependent %in% medianSettings$formulaParameterPaths, ]
   ))
 }
+
+#' @title findSampledParameterDependencies
+#' @description Find the parameters of a Sobol, EFAST or Morris analysis that are computed by a formula from other
+#' parameters of the analysis.  The simulations are left unchanged.
+#' @param parameterPaths Paths of the parameters of the analysis.
+#' @param simulation PKML simulation object.
+#' @param DDIsimulation DDI PKML simulation object, or `NULL`.
+#' @return A data frame with the columns `upstream` and `dependent`, one row per dependency.
+#' @keywords internal
+findSampledParameterDependencies <- function(parameterPaths, simulation, DDIsimulation = NULL) {
+  dependencies <- data.frame(upstream = character(0), dependent = character(0), stringsAsFactors = FALSE)
+  for (sim in list(simulation, DDIsimulation)) {
+    if (is.null(sim)) {
+      next
+    }
+    states <- getParameterStates(sim, parameterPaths)
+    followingFormula <- vapply(states, function(state) state$followsFormula, logical(1))
+    dependencies <- rbind.data.frame(
+      dependencies,
+      findParameterDependencies(
+        simulation = sim,
+        parameterPaths = parameterPaths,
+        dependentPaths = parameterPaths[followingFormula]
+      )
+    )
+  }
+  dependencies <- unique(dependencies)
+  rownames(dependencies) <- NULL
+  return(dependencies)
+}
+
+#' @title sampledParameterDependenciesMessage
+#' @description Message explaining the consequence of sampling a parameter independently of a parameter on which it depends.
+#' @param dependencies Data frame with the columns `upstream` and `dependent`, as returned by `findSampledParameterDependencies`.
+#' @return A string.
+#' @keywords internal
+sampledParameterDependenciesMessage <- function(dependencies) {
+  paste0(
+    "Some of the selected parameters are computed by a formula from other selected parameters. ",
+    "All selected parameters are sampled independently, which replaces these formulas by the sampled values. ",
+    "The results for an upstream parameter therefore do not include its effect through the dependent parameter. ",
+    "To include that effect, deselect the dependent parameter. Upstream -> dependent parameter:\n  ",
+    paste0("'", dependencies$upstream, "' -> '", dependencies$dependent, "'", collapse = "\n  ")
+  )
+}
+
+#' @title warnIndependentlySampledDependentParameters
+#' @description Warn when the parameters of a Sobol, EFAST or Morris analysis include parameters that are computed
+#' by a formula from other parameters of the analysis.  These analyses sample all parameters independently, which
+#' replaces the formula of each sampled parameter by the sampled value.  The results for a parameter therefore do not
+#' include its effect through a dependent parameter that is sampled as well.
+#' @param parameterPaths Paths of the parameters of the analysis.
+#' @param simulation PKML simulation object.
+#' @param DDIsimulation DDI PKML simulation object, or `NULL`.
+#' @return A data frame with the columns `upstream` and `dependent`, one row per dependency, invisibly.
+#' @keywords internal
+warnIndependentlySampledDependentParameters <- function(parameterPaths, simulation, DDIsimulation = NULL) {
+  dependencies <- findSampledParameterDependencies(parameterPaths, simulation, DDIsimulation)
+  if (nrow(dependencies) > 0) {
+    warning(sampledParameterDependenciesMessage(dependencies), call. = FALSE)
+  }
+  return(invisible(dependencies))
+}

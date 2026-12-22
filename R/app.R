@@ -1062,7 +1062,8 @@ guiServer <- function(input, output, session) {
 
   # Starts `analysis` in a background process. `progressMessages` are the messages of the progress bars to show,
   # named after the arguments of the analysis function that update them.
-  startAnalysis <- function(method, label, analysis, arguments, progressMessages, extra = list()) {
+  # `acknowledgedWarnings` are warnings of the analysis that the user has already confirmed, which are not shown again.
+  startAnalysis <- function(method, label, analysis, arguments, progressMessages, extra = list(), acknowledgedWarnings = character(0)) {
     if (!is.null(currentRun)) {
       # A second click on the same button arrives here if it was made before the button was disabled
       if (currentRun$method != method) {
@@ -1096,7 +1097,7 @@ guiServer <- function(input, output, session) {
       progress$set(message = progressMessage, value = 0, detail = "Preparing...")
       return(progress)
     })
-    currentRun <<- c(background, list(method = method, label = label, extra = extra, progressBars = progressBars, progress = NULL))
+    currentRun <<- c(background, list(method = method, label = label, extra = extra, progressBars = progressBars, progress = NULL, acknowledgedWarnings = acknowledgedWarnings))
     shinyjs::disable(runButtonIds[[method]])
     shinyjs::show(paste0(method, "Stop"))
     runningMethod(method)
@@ -1162,6 +1163,15 @@ guiServer <- function(input, output, session) {
     results[[run$method]] <- c(list(output = result$output, dateTime = timestamp()), run$extra)
     setDownloadsEnabled(run$method, TRUE)
     showNotification(paste(run$label, "completed."), type = "message")
+    warningMessages <- setdiff(result$warnings, run$acknowledgedWarnings)
+    if (length(warningMessages) > 0) {
+      showModal(modalDialog(
+        title = tagList(icon("triangle-exclamation", class = "text-warning"), " ", paste(run$label, "completed with warnings")),
+        lapply(warningMessages, function(warningMessage) tags$pre(style = "white-space: pre-wrap;", warningMessage)),
+        easyClose = TRUE,
+        footer = modalButton("Close")
+      ))
+    }
   }
 
   lapply(names(runButtonIds), function(method) {
@@ -1191,6 +1201,61 @@ guiServer <- function(input, output, session) {
   session$onSessionEnded(function() {
     cleanUp()
     removeAppCallback()
+  })
+
+  # Sobol, EFAST and Morris analyses sample all parameters independently, which cuts the formula of a parameter that
+  # depends on another selected parameter. The user is asked to confirm before such an analysis is started.
+  # `pendingAnalysis` holds the arguments of `startAnalysis` while the confirmation is shown.
+  pendingAnalysis <- NULL
+
+  startSamplingAnalysis <- function(method, label, analysis, arguments, progressMessages) {
+    startArguments <- list(method = method, label = label, analysis = analysis, arguments = arguments, progressMessages = progressMessages)
+    if (!is.null(currentRun)) {
+      do.call(startAnalysis, startArguments)
+      return()
+    }
+
+    parameterPaths <- vapply(arguments$parameters, function(par) par$path, character(1))
+    displayNames <- stats::setNames(vapply(arguments$parameters, function(par) par$displayName, character(1)), parameterPaths)
+    dependencies <- tryCatch(
+      findSampledParameterDependencies(parameterPaths, simulations$sim, simulations$ddi),
+      error = function(e) {
+        # The check is repeated by the analysis itself, which then reports the problem
+        message(paste("Could not check the dependencies between the selected parameters:", conditionMessage(e)))
+        return(NULL)
+      }
+    )
+    if (is.null(dependencies) || nrow(dependencies) == 0) {
+      do.call(startAnalysis, startArguments)
+      return()
+    }
+
+    pendingAnalysis <<- c(startArguments, list(acknowledgedWarnings = sampledParameterDependenciesMessage(dependencies)))
+    showModal(modalDialog(
+      title = tagList(icon("triangle-exclamation", class = "text-warning"), " Selected parameters depend on each other"),
+      p("Some of the selected parameters are computed by a formula from other selected parameters:"),
+      tags$table(
+        class = "table table-sm",
+        tags$thead(tags$tr(tags$th("Upstream parameter"), tags$th("Dependent parameter"))),
+        tags$tbody(lapply(seq_len(nrow(dependencies)), function(row) {
+          tags$tr(tags$td(displayNames[[dependencies$upstream[row]]]), tags$td(displayNames[[dependencies$dependent[row]]]))
+        }))
+      ),
+      p(
+        "The ", label, " samples all selected parameters independently, which replaces these formulas by the sampled values.",
+        "The results for an upstream parameter will therefore not include its effect through the dependent parameter."
+      ),
+      p("To include that effect, cancel and deselect the dependent parameter in the Parameters step."),
+      footer = tagList(modalButton("Cancel"), actionButton("confirmPendingAnalysis", "Run anyway", class = "btn-warning"))
+    ))
+  }
+
+  observeEvent(input$confirmPendingAnalysis, {
+    removeModal()
+    startArguments <- pendingAnalysis
+    pendingAnalysis <<- NULL
+    req(startArguments)
+    do.call(startAnalysis, startArguments)
   })
 
   observeEvent(input$startLocalSA, {
@@ -1257,7 +1322,7 @@ guiServer <- function(input, output, session) {
     if (is.null(analysisInputs) || !checkWholeNumber(input$numberOfSamplesGSA, "Number of samples", 2)) {
       return()
     }
-    startAnalysis(
+    startSamplingAnalysis(
       method = "sobol",
       label = "Sobol sensitivity analysis",
       analysis = "runSobol",
@@ -1276,7 +1341,7 @@ guiServer <- function(input, output, session) {
     if (is.null(analysisInputs) || !checkWholeNumber(input$numberOfReSamplesEFAST, "Number of re-sampling runs", 1)) {
       return()
     }
-    startAnalysis(
+    startSamplingAnalysis(
       method = "efast",
       label = "EFAST sensitivity analysis",
       analysis = "runEFAST",
@@ -1298,7 +1363,7 @@ guiServer <- function(input, output, session) {
     if (input$numberOfSamplesMorris < 2) {
       showNotification(HTML("Evaluation of the Morris interaction effect <em>&sigma;</em> requires 2 or more samples."), type = "warning", duration = 8)
     }
-    startAnalysis(
+    startSamplingAnalysis(
       method = "morris",
       label = "Morris sensitivity analysis",
       analysis = "runMorris",

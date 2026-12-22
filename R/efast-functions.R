@@ -348,6 +348,8 @@ runEFAST <- function(simulation,
     )
   }
 
+  warnIndependentlySampledDependentParameters(parameterPaths, simulation, DDIsimulation)
+
   numberParallelThreads <- 1
   if (runParallel) {
     numberParallelThreads <- (parallel::detectCores() - 1)

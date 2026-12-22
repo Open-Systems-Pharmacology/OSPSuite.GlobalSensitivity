@@ -175,6 +175,8 @@ runSobol <- function(simulation,
     )
   }
 
+  warnIndependentlySampledDependentParameters(parameterPaths, simulation, DDIsimulation)
+
   sobolMatrices <- getSobolSampleMatrices(numberOfParameters, numberOfSamples)
   A <- sobolMatrices$A
   B <- sobolMatrices$B

@@ -50,11 +50,13 @@ startBackgroundAnalysis <- function(analysis, arguments, simulationFile, DDIsimu
 #' @title runBackgroundJob
 #' @description Runs a sensitivity analysis. Called in the background R process.
 #' @param job List describing the analysis, created by `startBackgroundAnalysis`.
-#' @return A list with either the `output` of the analysis or the message of the `error` that stopped it.
+#' @return A list with either the `output` of the analysis or the message of the `error` that stopped it, and the
+#' messages of the `warnings` raised by the analysis.
 #' @noRd
 runBackgroundJob <- function(job) {
-  tryCatch(
-    {
+  warnings <- character(0)
+  result <- tryCatch(
+    withCallingHandlers({
       arguments <- job$arguments
       arguments$simulation <- ospsuite::loadSimulation(filePath = job$simulationFile)
       if (!is.null(job$DDIsimulationFile)) {
@@ -65,8 +67,17 @@ runBackgroundJob <- function(job) {
       }
       list(output = do.call(job$analysis, arguments, envir = topenv()))
     },
+    # Warnings are printed when they are raised, so that they show in the console during the run, and
+    # collected, so that the GUI can show them when the run has ended
+    warning = function(w) {
+      warnings <<- c(warnings, conditionMessage(w))
+      message("Warning: ", conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }),
     error = function(e) list(error = conditionMessage(e))
   )
+  result$warnings <- unique(warnings)
+  return(result)
 }
 
 #' @title progressWriter

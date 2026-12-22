@@ -166,6 +166,8 @@ runMorris <- function(simulation,
     )
   }
 
+  warnIndependentlySampledDependentParameters(parameterPaths, simulation, DDIsimulation)
+
   simulation$outputSelections$clear()
   ospsuite::addOutputs(quantitiesOrPaths = outputPaths, simulation = simulation)
   if (!is.null(DDIsimulation)) {
