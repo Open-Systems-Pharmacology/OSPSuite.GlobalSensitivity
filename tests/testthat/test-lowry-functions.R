@@ -129,6 +129,23 @@ test_that("getGSABarGraph orders the parameters by descending first-order index"
   expect_equal(parameterLevels, c("p3", "p2", "p1"))
 })
 
+# Fill color drawn for each measure of a plot
+drawnFills <- function(plt) {
+  measures <- unique(as.character(plt$data$Measure))
+  fillScale <- ggplot2::ggplot_build(plt)$plot$scales$get_scales("fill")
+  stats::setNames(fillScale$map(measures), measures)
+}
+
+test_that("a measure has the same color in the bar graph and the Lowry plot", {
+  results <- makeGSAResults()
+  barFills <- drawnFills(getGSABarGraph(results, "Plasma", "C_max"))
+  lowryFills <- drawnFills(getLowryPlot(results, "Plasma", "C_max"))
+
+  expect_equal(lowryFills[["FirstOrder"]], barFills[["FirstOrder"]])
+  expect_false(lowryFills[["Interaction"]] %in% barFills)
+  expect_equal(unname(barFills[c("FirstOrder", "Total")]), unname(gsaMeasureColors[c("FirstOrder", "Total")]))
+})
+
 test_that("the GUI shows and exports Lowry plots alongside the Sobol and EFAST bar graphs", {
   gsaResults <- rbind(makeGSAResults(pk = "C_max"), makeGSAResults(pk = "AUC"))
   suppressWarnings(shiny::testServer(guiServer, {

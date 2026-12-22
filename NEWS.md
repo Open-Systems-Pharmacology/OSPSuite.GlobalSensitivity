@@ -31,7 +31,9 @@
   total-effect index of the parameter, split into its first-order index and its
   interactions; the parameters are ordered by decreasing total-effect index; and
   the ribbon runs from the cumulative sum of the first-order indices to the
-  cumulative sum of the total-effect indices, capped at one.
+  cumulative sum of the total-effect indices, capped at one. First-order
+  indices have the same color in the Lowry plot as in the bar graphs, and
+  interactions a color of their own.
 
 * Fixed `runSU()` freezing formula parameters. Setting every analyzed parameter
   to the median of its distribution replaced the formula of each formula

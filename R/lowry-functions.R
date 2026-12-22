@@ -1,3 +1,9 @@
+# Fill colors of the sensitivity measures, shared by the bar graphs and the Lowry plots so that a
+# measure has the same color in both. First order and total are the default ggplot2 colors of the
+# two measures of the bar graphs.
+gsaMeasureColors <- c(FirstOrder = "#F8766D", Total = "#00BFC4", Interaction = "#C77CFF")
+
+
 #' @title generateLowryPlot
 #' @description Function to generate Lowry plots of Sobol or EFAST sensitivity analysis results.
 #' @param gsaResultsDataframe Sobol or EFAST results returned by the `runSobol` or `runEFAST` functions, respectively.
@@ -54,8 +60,10 @@ getLowryPlot <- function(df, outputDisplayName, pk) {
         y = Value,
         fill = Measure
       ),
-      stat = "identity"
-    )
+      stat = "identity",
+      color = "black"
+    ) +
+    scale_fill_manual(values = gsaMeasureColors, breaks = c("Interaction", "FirstOrder"))
 
   # A ribbon over a single parameter has no width, so it is drawn as an error bar instead
   if (length(ranks) > 1) {
@@ -157,6 +165,7 @@ getGSABarGraph <- function(df, outputDisplayName, pk) {
       color = "black",
       position = position_dodge(0.8)
     ) +
+    scale_fill_manual(values = gsaMeasureColors, breaks = c("FirstOrder", "Total")) +
     theme(axis.text.x = element_text(
       angle = 90,
       hjust = 1
