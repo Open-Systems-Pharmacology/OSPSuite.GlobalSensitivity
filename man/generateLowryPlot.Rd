@@ -7,12 +7,12 @@
 generateLowryPlot(gsaResultsDataframe)
 }
 \arguments{
-\item{gsaResultsDataframe}{Sobol or EFAST results returned by the \code{runSobol} or \code{runFAST} functions, respectively.}
+\item{gsaResultsDataframe}{Sobol or EFAST results returned by the \code{runSobol} or \code{runEFAST} functions, respectively.}
 }
 \value{
 A list of ggplot Lowry plots, one corresponding to each output path/PK parameter combination.
 }
 \description{
-Function to generate a Lowry plot of Sobol or EFAST sensitivity analysis results.
+Function to generate Lowry plots of Sobol or EFAST sensitivity analysis results.
 }
 \keyword{internal}

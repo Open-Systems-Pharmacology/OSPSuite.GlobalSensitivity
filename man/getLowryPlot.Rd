@@ -7,7 +7,7 @@
 getLowryPlot(df, outputDisplayName, pk)
 }
 \arguments{
-\item{df}{Sobol or EFAST results  dataframe.}
+\item{df}{Sobol or EFAST results dataframe.}
 
 \item{outputDisplayName}{String. The display name of the output.}
 
@@ -17,6 +17,14 @@ getLowryPlot(df, outputDisplayName, pk)
 A ggplot Lowry plot for a specific output path and PK parameter combination.
 }
 \description{
-Function to build a Lowry plot in ggplot for a spcific output and PK parameter.
+Function to build a Lowry plot in ggplot for a specific output and PK parameter.
+The parameters are ordered by decreasing total-effect index. The bar of each
+parameter is its total-effect index, split into its first-order index and its
+interactions with the other parameters (the total-effect index minus the
+first-order index). The ribbon bounds the share of the output variance
+explained by the parameters up to and including each parameter: from the
+cumulative sum of the first-order indices, which assumes no interactions, to
+the cumulative sum of the total-effect indices, capped at one. See McNally,
+Cotton and Loizou (2011), Frontiers in Pharmacology 2:31.
 }
 \keyword{internal}

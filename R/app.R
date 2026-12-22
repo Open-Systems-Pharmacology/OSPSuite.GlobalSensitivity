@@ -1413,14 +1413,24 @@ guiServer <- function(input, output, session) {
     ),
     sobol = list(
       label = "Sobol",
-      plots = function(res) list(Sobol = generateSobolBarGraph(gsaResultsDataframe = res$output$Results)),
+      plots = function(res) {
+        list(
+          Sobol = generateSobolBarGraph(gsaResultsDataframe = res$output$Results),
+          Lowry = generateLowryPlot(gsaResultsDataframe = res$output$Results)
+        )
+      },
       fileLabel = "GSAPNG",
       height = function(plt) 520,
       pngSize = function(plt) c(max(5, 7 * numberOfPlottedParameters(plt) / 4), 7)
     ),
     efast = list(
       label = "EFAST",
-      plots = function(res) list(EFAST = generateEFASTBarGraph(gsaResultsDataframe = res$output$Results)),
+      plots = function(res) {
+        list(
+          EFAST = generateEFASTBarGraph(gsaResultsDataframe = res$output$Results),
+          Lowry = generateLowryPlot(gsaResultsDataframe = res$output$Results)
+        )
+      },
       fileLabel = "EFASTPNG",
       height = function(plt) 520,
       pngSize = function(plt) c(max(5, 7 * numberOfPlottedParameters(plt) / 4), 7)
@@ -1531,8 +1541,9 @@ guiServer <- function(input, output, session) {
       filename = function() paste0(filePrefix, results[[method]]$dateTime, ".rds"),
       content = function(file) {
         plots <- plotMethods[[method]]$plots(results[[method]])
-        # Tornado plots keep their Sensitivity/Uncertainty grouping; the other methods have a single group
-        if (method != "su") {
+        # Tornado plots keep their Sensitivity/Uncertainty grouping and the Sobol and EFAST plots their
+        # bar graph/Lowry grouping; Morris has a single group, which is unwrapped
+        if (method != "su" && length(plots) == 1) {
           plots <- plots[[1]]
         }
         saveRDS(object = plots, file = file)

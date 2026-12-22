@@ -16,6 +16,17 @@
 * The configuration of the `runGUI()` app (selected parameters and outputs with
   their settings, and the settings of the analyses) can be saved to a JSON file
   and loaded again in a later session.
+* The `runGUI()` app can show a Lowry plot of the results of Sobol and EFAST
+  analyses in place of their bar graphs, and adds it to the ggplot and PNG
+  downloads as separate plots. The ggplot download of these analyses is now a
+  list with one element for the bar graphs and one for the Lowry plots.
+* Fixed the Lowry plot, which split the bar of every parameter into its
+  first-order index and the same interaction term, one minus the sum of all
+  first-order indices, and ignored the total-effect indices. Each bar is now the
+  total-effect index of the parameter, split into its first-order index and its
+  interactions; the parameters are ordered by decreasing total-effect index; and
+  the ribbon runs from the cumulative sum of the first-order indices to the
+  cumulative sum of the total-effect indices, capped at one.
 
 * Fixed `runSU()` freezing formula parameters. Setting every analyzed parameter
   to the median of its distribution replaced the formula of each formula
