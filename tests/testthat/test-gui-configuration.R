@@ -207,3 +207,110 @@ test_that("the GUI starts a sampling analysis of independent parameters without 
     cleanUp()
   }))
 })
+
+test_that("guiVariationBounds varies a value by a percentage", {
+  expect_equal(guiVariationBounds("Uniform", 2, 25), list(minimum = 1.5, maximum = 2.5))
+  expect_equal(guiVariationBounds("Uniform", -2, 25), list(minimum = -2.5, maximum = -1.5))
+  expect_equal(guiVariationBounds("LogUniform", 2, 25), list(minimum = 1.6, maximum = 2.5))
+})
+
+test_that("a configuration keeps the variation of a distribution", {
+  configuration <- testConfiguration()
+  configuration$parameters[[1]]$distribution$variation <- 15
+  expect_equal(readGuiConfiguration(writeTestConfiguration(configuration)), configuration)
+})
+
+test_that("a newly selected parameter gets the log-uniform distribution of the local sensitivity analysis", {
+  skip_if_not_installed("ospsuite")
+
+  suppressWarnings(shiny::testServer(guiServer, {
+    session$setInputs(selectPKML = simulationUpload(), loadPKML = 1)
+
+    volume <- parameterDefaults("Organism|Liver|Volume")$value
+    expect_equal(
+      parameterSettings("Organism|Liver|Volume")$distribution,
+      list(type = "LogUniform", minimum = volume / (1 + guiDefaultVariationRange), maximum = volume * (1 + guiDefaultVariationRange), variation = 100 * guiDefaultVariationRange)
+    )
+
+    # A log-uniform distribution needs a positive value
+    lipophilicity <- parameterDefaults("Aciclovir|Lipophilicity")$value
+    expect_lt(lipophilicity, 0)
+    expect_equal(
+      parameterSettings("Aciclovir|Lipophilicity")$distribution,
+      list(type = "Uniform", minimum = 1.2 * lipophilicity, maximum = 0.8 * lipophilicity, variation = 20)
+    )
+  }))
+})
+
+test_that("the bounds of a distribution are set by whichever was entered last, its variation or a bound", {
+  skip_if_not_installed("ospsuite")
+  # Values that the server shows in numeric inputs, named after the inputs
+  shown <- list()
+  local_mocked_bindings(updateNumericInput = function(session, inputId, value, ...) shown[[inputId]] <<- value)
+
+  suppressWarnings(shiny::testServer(guiServer, {
+    path <- "Organism|Liver|Volume"
+    session$setInputs(selectPKML = simulationUpload(), loadPKML = 1)
+    parameterPaths(path)
+    session$flushReact()
+
+    key <- pathKey(path)
+    id <- function(argument, type = "LogUniform") parameterArgumentId(key, type, argument)
+    setInput <- function(id, value) do.call(session$setInputs, stats::setNames(list(value), id))
+    distribution <- function() parameterSettings(path)$distribution
+    volume <- parameterDefaults(path)$value
+
+    # A variation sets the bounds and shows them rounded
+    setInput(id("variation"), 50)
+    expect_equal(distribution(), list(type = "LogUniform", minimum = volume / 1.5, maximum = volume * 1.5, variation = 50))
+    expect_identical(shown[[id("minimum")]], signif(volume / 1.5, 6))
+    expect_identical(shown[[id("maximum")]], signif(volume * 1.5, 6))
+
+    # The variation is of the nominal value in the unit of the bounds
+    setInput(parameterUnitId(key), "ml")
+    ml <- 1000 * volume
+    expect_equal(distribution(), list(type = "LogUniform", minimum = ml / 1.5, maximum = ml * 1.5, variation = 50))
+    expect_identical(shown[[id("maximum")]], signif(ml * 1.5, 6))
+
+    # The bounds that come back from the browser keep the variation
+    setInput(id("minimum"), shown[[id("minimum")]])
+    setInput(id("maximum"), shown[[id("maximum")]])
+    expect_null(shown[[id("variation")]])
+    expect_equal(distribution(), list(type = "LogUniform", minimum = ml / 1.5, maximum = ml * 1.5, variation = 50))
+
+    # An entered bound overrides the variation and clears it, also before the browser sends the cleared variation
+    setInput(id("minimum"), 500)
+    expect_equal(shown[[id("variation")]], "")
+    expect_equal(distribution(), list(type = "LogUniform", minimum = 500, maximum = signif(ml * 1.5, 6)))
+    setInput(id("variation"), NA)
+    expect_equal(distribution(), list(type = "LogUniform", minimum = 500, maximum = signif(ml * 1.5, 6)))
+
+    # A variation entered after the bounds overrides them
+    setInput(id("variation"), 10)
+    expect_equal(distribution(), list(type = "LogUniform", minimum = ml / 1.1, maximum = ml * 1.1, variation = 10))
+
+    # A uniform distribution adds and subtracts the variation
+    setInput(parameterTypeId(key), "Uniform")
+    setInput(id("variation", "Uniform"), 25)
+    expect_equal(distribution(), list(type = "Uniform", minimum = 0.75 * ml, maximum = 1.25 * ml, variation = 25))
+
+    setInput(id("variation", "Uniform"), 0)
+    expect_error(buildParameterList(), "the variation must be a positive percentage")
+  }))
+})
+
+test_that("a variation in a loaded configuration sets the bounds", {
+  skip_if_not_installed("ospsuite")
+  configuration <- testConfiguration()
+  configuration$parameters[[2]]$distribution <- list(type = "LogUniform", minimum = 1, maximum = 2, variation = 30)
+  file <- writeTestConfiguration(configuration)
+
+  suppressWarnings(shiny::testServer(guiServer, {
+    session$setInputs(selectPKML = simulationUpload(), selectConfiguration = list(name = "configuration.json", datapath = file), loadPKML = 1)
+
+    ml <- 1000 * parameterDefaults("Organism|Liver|Volume")$value
+    expect_equal(parameterSettings("Organism|Liver|Volume")$distribution, list(type = "LogUniform", minimum = ml / 1.3, maximum = ml * 1.3, variation = 30))
+    # Bounds saved without a variation were entered by the user
+    expect_equal(parameterSettings("Aciclovir|Lipophilicity")$distribution, configuration$parameters[[1]]$distribution)
+  }))
+})

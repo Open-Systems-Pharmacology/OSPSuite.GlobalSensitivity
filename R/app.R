@@ -20,6 +20,37 @@ guiDistributionArguments <- list(
   "LogNormal" = c("mean" = "Mean", "CV" = "Coefficient of variation")
 )
 
+# Default variation range of the local sensitivity analysis. A newly selected parameter gets the
+# log-uniform distribution with this variation range that runSU() gives the parameters it analyzes
+# without a distribution.
+guiDefaultVariationRange <- 0.2
+
+# Distributions whose bounds can also be set by a variation of the nominal value in percent, with their default variation.
+# Whichever the user entered last, the variation or a bound, sets the bounds.
+guiDefaultVariations <- c("Uniform" = 100 * guiDefaultVariationRange, "LogUniform" = 100 * guiDefaultVariationRange)
+
+guiVariationDescriptions <- c(
+  "Uniform" = "The minimum and maximum are the nominal value minus and plus this percentage of it.",
+  "LogUniform" = "The minimum and maximum are the nominal value divided and multiplied by 1 + this percentage / 100."
+)
+
+#' @title guiVariationBounds
+#' @description Bounds of a uniform or log-uniform distribution that varies a value by a percentage.
+#' A uniform distribution ranges from `value` minus `variation` percent of it to `value` plus that.
+#' A log-uniform distribution ranges from `value` divided by `1 + variation / 100` to `value` multiplied by it, as the
+#' distribution that `SAParameter` gives a parameter without a distribution.
+#' @param type `"Uniform"` or `"LogUniform"`.
+#' @param value The nominal value.
+#' @param variation The variation in percent.
+#' @return A list with the `minimum` and `maximum`.
+#' @noRd
+guiVariationBounds <- function(type, value, variation) {
+  fraction <- variation / 100
+  factors <- if (type == "LogUniform") c(1 / (1 + fraction), 1 + fraction) else c(1 - fraction, 1 + fraction)
+  bounds <- range(value * factors)
+  return(list(minimum = bounds[1], maximum = bounds[2]))
+}
+
 guiPKParameterChoices <- c("Cmax" = "C_max", "AUC (tEnd)" = "AUC_tEnd", "C (tEnd)" = "C_tEnd")
 
 guiTheme <- function() {
@@ -336,7 +367,7 @@ guiUI <- function() {
               intro = "One-at-a-time sensitivity of each PK parameter to small parameter variations, optionally followed by an uncertainty analysis.",
               settings = tagList(
                 bslib::input_switch(id = "runSensitivityAnalysisForAllParameters", label = "Run for all constant parameters", value = FALSE),
-                numericInput(inputId = "variationRangeNumericInput", label = "Variation range", value = 0.2, min = 0, max = 1, step = 0.05),
+                numericInput(inputId = "variationRangeNumericInput", label = "Variation range", value = guiDefaultVariationRange, min = 0, max = 1, step = 0.05),
                 numericInput(inputId = "numberOfStepsNumericInput", label = "Number of steps", value = 2, min = 1, step = 1),
                 numericInput(inputId = "sensitivityThreshold", label = "Minimum sensitivity threshold", value = 0.1, min = 0, step = 0.05),
                 bslib::input_switch(id = "runUncertaintyCheckbox", label = "Run uncertainty analysis", value = FALSE),
@@ -430,6 +461,8 @@ guiServer <- function(input, output, session) {
   keyRegistry$keys <- character(0)
   # Values from a loaded configuration, named after the ids of their inputs
   keyRegistry$restored <- list()
+  # Observers of the inputs of each key
+  keyRegistry$observers <- list()
   pathKey <- function(path) {
     if (!path %in% names(keyRegistry$keys)) {
       keyRegistry$counter <- keyRegistry$counter + 1
@@ -556,6 +589,10 @@ guiServer <- function(input, output, session) {
 
     keyRegistry$keys <- character(0)
     keyRegistry$restored <- list()
+    for (observers in keyRegistry$observers) {
+      lapply(observers, function(observer) observer$destroy())
+    }
+    keyRegistry$observers <- list()
     rm(list = ls(parameterDefaultsCache), envir = parameterDefaultsCache)
     parameterPaths(character(0))
     outputPaths(character(0))
@@ -653,14 +690,20 @@ guiServer <- function(input, output, session) {
       unit <- "Unitless"
     }
 
+    variationDefaults <- function(type) {
+      c(guiVariationBounds(type, value, guiDefaultVariations[[type]]), variation = guiDefaultVariations[[type]])
+    }
     defaults <- list(
       value = value,
       dimension = dimension,
       unit = unit,
       units = units,
+      # The log-uniform distribution that SAParameter gives a parameter without a distribution.
+      # A log-uniform distribution needs a positive value, so other parameters default to a uniform one.
+      type = if (isTRUE(value > 0)) "LogUniform" else "Uniform",
       arguments = list(
-        "Uniform" = list(minimum = min(0.9 * value, 1.1 * value), maximum = max(0.9 * value, 1.1 * value)),
-        "LogUniform" = list(minimum = min(0.1 * value, 10 * value), maximum = max(0.1 * value, 10 * value)),
+        "Uniform" = variationDefaults("Uniform"),
+        "LogUniform" = variationDefaults("LogUniform"),
         "Normal" = list(mean = value, stdv = 1),
         "LogNormal" = list(mean = value, CV = 1)
       )
@@ -676,13 +719,21 @@ guiServer <- function(input, output, session) {
 
     distributionForms <- lapply(names(guiDistributionArguments), function(type) {
       arguments <- guiDistributionArguments[[type]]
+      # A variation shows the bounds that it sets
+      variationValues <- isolate(shownVariationBounds(path, type))
       argumentInputs <- lapply(names(arguments), function(argument) {
         id <- parameterArgumentId(key, type, argument)
-        numericInput(inputId = id, label = arguments[[argument]], value = currentValue(id, defaults$arguments[[type]][[argument]]), width = "100%")
+        value <- variationValues[[argument]] %||% currentValue(id, defaults$arguments[[type]][[argument]])
+        numericInput(inputId = id, label = arguments[[argument]], value = value, width = "100%")
       })
+      if (type %in% names(guiDefaultVariations)) {
+        id <- parameterArgumentId(key, type, "variation")
+        label <- tagList("Variation (%) ", bslib::tooltip(icon("circle-info"), guiVariationDescriptions[[type]], " Entering a minimum or maximum clears it."))
+        argumentInputs <- c(list(numericInput(inputId = id, label = label, value = currentValue(id, defaults$arguments[[type]]$variation), min = 0, width = "100%")), argumentInputs)
+      }
       conditionalPanel(
         condition = sprintf("input['%s'] === '%s'", typeId, type),
-        do.call(bslib::layout_columns, c(list(col_widths = c(6, 6)), argumentInputs))
+        do.call(bslib::layout_columns, c(list(col_widths = rep(12 / length(argumentInputs), length(argumentInputs))), argumentInputs))
       )
     })
 
@@ -696,7 +747,7 @@ guiServer <- function(input, output, session) {
         bslib::layout_columns(
           col_widths = c(7, 5),
           textInput(inputId = parameterNameId(key), label = "Display name", value = currentValue(parameterNameId(key), path), width = "100%"),
-          selectInput(inputId = typeId, label = "Distribution", choices = names(guiDistributionArguments), selected = currentValue(typeId, "Uniform"), width = "100%")
+          selectInput(inputId = typeId, label = "Distribution", choices = names(guiDistributionArguments), selected = currentValue(typeId, defaults$type), width = "100%")
         ),
         bslib::layout_columns(
           col_widths = c(8, 4),
@@ -747,20 +798,118 @@ guiServer <- function(input, output, session) {
 
   # ---- Current settings ----
   # Settings of a selected parameter or output as entered by the user, in the form in which they are saved
+  # The bounds of a distribution are set by its variation, unless the user entered a bound after the variation
   parameterSettings <- function(path) {
     key <- pathKey(path)
     defaults <- parameterDefaults(path)
-    type <- inputValue(parameterTypeId(key), "Uniform")
+    type <- inputValue(parameterTypeId(key), defaults$type)
+    unit <- inputValue(parameterUnitId(key), defaults$unit)
     arguments <- lapply(stats::setNames(nm = names(guiDistributionArguments[[type]])), function(argument) {
       inputValue(parameterArgumentId(key, type, argument), defaults$arguments[[type]][[argument]])
     })
+    variation <- parameterVariation(key, type)
+    if (!is.null(variation)) {
+      arguments[c("minimum", "maximum")] <- guiVariationBounds(type, nominalValue(path, unit), variation)
+      arguments$variation <- variation
+    }
     list(
       path = path,
       displayName = inputValue(parameterNameId(key), path),
-      unit = inputValue(parameterUnitId(key), defaults$unit),
+      unit = unit,
       distribution = c(list(type = type), arguments)
     )
   }
+
+  # Variation in percent that sets the bounds of a distribution, or NULL if the bounds are set by the user
+  parameterVariation <- function(key, type) {
+    if (!type %in% names(guiDefaultVariations)) {
+      return(NULL)
+    }
+    id <- parameterArgumentId(key, type, "variation")
+    variation <- inputValue(id, guiDefaultVariations[[type]])
+    if (isTRUE(boundsEntered[[id]]) || length(variation) != 1 || is.na(variation)) {
+      return(NULL)
+    }
+    return(variation)
+  }
+
+  # Nominal value of a parameter in one of its units
+  nominalValue <- function(path, unit) {
+    defaults <- parameterDefaults(path)
+    if (identical(unit, defaults$unit)) {
+      return(defaults$value)
+    }
+    ospUnit <- function(unit) if (unit == "Unitless") "" else unit
+    return(ospsuite::toUnit(quantityOrDimension = defaults$dimension, values = defaults$value, targetUnit = ospUnit(unit), sourceUnit = ospUnit(defaults$unit)))
+  }
+
+  # ---- Variations ----
+  # Names are the ids of variation inputs. TRUE if the user entered a bound of the distribution after its variation.
+  boundsEntered <- reactiveValues()
+
+  # Bounds that a valid variation gives a distribution, in the unit of the parameter, or NULL
+  variationBounds <- function(path, type) {
+    key <- pathKey(path)
+    variation <- parameterVariation(key, type)
+    if (!isTRUE(variation > 0)) {
+      return(NULL)
+    }
+    return(guiVariationBounds(type, nominalValue(path, inputValue(parameterUnitId(key), parameterDefaults(path)$unit)), variation))
+  }
+
+  # The bounds that a variation sets are shown rounded, but used exactly
+  shownVariationBounds <- function(path, type) lapply(variationBounds(path, type), signif, digits = 6)
+
+  # Keeps the bounds of the distributions of a parameter and their variations in step:
+  # a variation shows its bounds in the inputs of the bounds, and a bound that the user enters clears the variation.
+  observeVariations <- function(path) {
+    key <- pathKey(path)
+    if (!is.null(keyRegistry$observers[[key]])) {
+      return()
+    }
+    keyRegistry$observers[[key]] <- do.call(c, lapply(names(guiDefaultVariations), function(type) {
+      variationId <- parameterArgumentId(key, type, "variation")
+      showBounds <- function() {
+        bounds <- shownVariationBounds(path, type)
+        for (argument in names(bounds)) {
+          updateNumericInput(session, parameterArgumentId(key, type, argument), value = bounds[[argument]])
+        }
+      }
+      boundObservers <- lapply(c("minimum", "maximum"), function(argument) {
+        boundId <- parameterArgumentId(key, type, argument)
+        observeEvent(input[[boundId]], {
+          if (is.null(parameterVariation(key, type))) {
+            return()
+          }
+          # A bound that the variation showed comes back from the browser
+          bound <- shownVariationBounds(path, type)[[argument]]
+          if (!is.null(bound) && isTRUE(abs(input[[boundId]] - bound) <= 1e-9 * abs(bound))) {
+            return()
+          }
+          boundsEntered[[variationId]] <- TRUE
+          updateNumericInput(session, variationId, value = "")
+        }, ignoreInit = TRUE)
+      })
+      c(
+        list(
+          observeEvent(input[[variationId]], {
+            if (!is.na(input[[variationId]])) {
+              boundsEntered[[variationId]] <- FALSE
+            }
+            showBounds()
+          }, ignoreInit = TRUE),
+          # The variation is of the nominal value in the unit of the bounds
+          observeEvent(input[[parameterUnitId(key)]], showBounds(), ignoreInit = TRUE)
+        ),
+        boundObservers
+      )
+    }))
+  }
+  observeEvent(parameterPaths(), {
+    for (path in parameterPaths()) {
+      observeVariations(path)
+    }
+  })
 
   outputSettings <- function(path) {
     key <- pathKey(path)
@@ -835,6 +984,10 @@ guiServer <- function(input, output, session) {
       for (argument in names(guiDistributionArguments[[type]])) {
         restored[[parameterArgumentId(key, type, argument)]] <- parameter$distribution[[argument]]
       }
+      if (type %in% names(guiDefaultVariations)) {
+        # The bounds of a distribution saved without a variation were set by the user
+        restored[[parameterArgumentId(key, type, "variation")]] <- parameter$distribution$variation %||% NA_real_
+      }
       selected$parameters <- union(selected$parameters, path)
     }
 
@@ -885,10 +1038,12 @@ guiServer <- function(input, output, session) {
   }
 
   # ---- Building analysis inputs ----
-  checkDistributionArguments <- function(type, arguments, displayName) {
+  checkDistributionArguments <- function(type, arguments, displayName, variation = NULL) {
     problem <- NULL
     values <- unlist(arguments)
-    if (length(values) != length(arguments) || any(!is.finite(values))) {
+    if (!is.null(variation) && !(is.finite(variation) && variation > 0)) {
+      problem <- "the variation must be a positive percentage"
+    } else if (length(values) != length(arguments) || any(!is.finite(values))) {
       problem <- "all distribution values must be numbers"
     } else if (type %in% c("Uniform", "LogUniform") && !(arguments$minimum < arguments$maximum)) {
       problem <- "the minimum must be smaller than the maximum"
@@ -908,7 +1063,7 @@ guiServer <- function(input, output, session) {
       type <- settings$distribution$type
       arguments <- settings$distribution[names(guiDistributionArguments[[type]])]
       displayName <- displayNameOrPath(settings)
-      checkDistributionArguments(type, arguments, displayName)
+      checkDistributionArguments(type, arguments, displayName, variation = settings$distribution$variation)
 
       SAParameter$new(
         simulation = simulations$sim,

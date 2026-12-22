@@ -48,6 +48,7 @@ writeGuiConfiguration <- function(configuration, file) {
 #' @return A list with the elements
 #' * `simulation`: names of the simulation `file` and of the `ddiFile`, which is `NULL` without a DDI simulation.
 #' * `parameters`: list of parameters with a `path`, `displayName`, `unit` and a `distribution`, which is a list with the `type` and the arguments of the distribution.
+#'   A uniform or log-uniform distribution also has a `variation` in percent if the variation, rather than the user, set its bounds.
 #' * `outputs`: list of outputs with a `path`, `displayName` and `pkParameters`.
 #' * `analyses`: list of the settings in `guiAnalysisSettings` that are in the file.
 #' @noRd
@@ -88,6 +89,9 @@ readGuiConfiguration <- function(file) {
     arguments <- lapply(stats::setNames(nm = names(guiDistributionArguments[[type]])), function(argument) {
       field(distribution, argument, isNumber, where, default = NA_real_)
     })
+    if (type %in% names(guiDefaultVariations) && !is.null(distribution[["variation"]])) {
+      arguments$variation <- field(distribution, "variation", isNumber, where)
+    }
     list(
       path = path,
       displayName = field(parameter, "displayName", isText, where),

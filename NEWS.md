@@ -16,6 +16,18 @@
 * The configuration of the `runGUI()` app (selected parameters and outputs with
   their settings, and the settings of the analyses) can be saved to a JSON file
   and loaded again in a later session.
+* A parameter newly selected in the `runGUI()` app gets the log-uniform
+  distribution that the local sensitivity analysis gives the parameters it
+  analyzes without a distribution: from the nominal value divided by 1.2 to the
+  nominal value multiplied by 1.2, for the default variation range of 0.2. It was
+  a uniform distribution from 0.9 to 1.1 times the nominal value. Parameters
+  whose value is not positive get a uniform distribution from the nominal value
+  minus 20% of it to the nominal value plus 20% of it.
+* The bounds of a uniform or log-uniform distribution in the `runGUI()` app can
+  also be set by a variation in percent of the nominal value: plus and minus the
+  percentage for a uniform distribution, and multiplied and divided by 1 plus the
+  percentage for a log-uniform one. Whichever was entered last, the variation or
+  a bound, sets the bounds. The variation is saved in the configuration.
 * The `runGUI()` app can show a Lowry plot of the results of Sobol and EFAST
   analyses in place of their bar graphs, and adds it to the ggplot and PNG
   downloads as separate plots. The ggplot download of these analyses is now a
